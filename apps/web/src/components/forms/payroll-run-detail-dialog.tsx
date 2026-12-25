@@ -8,7 +8,7 @@ import { api } from '@/lib/api';
 import { allows, viewerFromSession } from '@/lib/authz';
 import { downloadFile } from '@/lib/download';
 import type { PayslipDocument } from '@/lib/payslip';
-import { formatINR } from '@/lib/utils';
+import { formatDate, formatINR } from '@/lib/utils';
 import { Badge, statusVariant } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -67,6 +67,8 @@ interface RunDetail {
   month: number;
   year: number;
   status: string;
+  /** Salary payment date of the run, stamped on payslips as they are published. */
+  paymentDate?: string | null;
   policyStale?: boolean;
   entries: RunEntry[];
   publishedPayslips?: number;
@@ -91,9 +93,8 @@ const PAYSLIP_STATUSES = ['LOCKED', 'PUBLISHED', 'CLOSED'];
 export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialogProps) {
   const [entryId, setEntryId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  // Optional when publishing: payslips without one show "—" until a date is added.
-  const [paymentDate, setPaymentDate] = useState('');
-  const [missingDate, setMissingDate] = useState('');
+  // The payment date being edited; null shows the run's saved date.
+  const [dateDraft, setDateDraft] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const toast = useToast();
   const { data: session } = useSession();
@@ -113,16 +114,15 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
   const unpublished = run?.entries.filter((e) => !e.payslipPublishedAt) ?? [];
   const missingPaymentDate =
     run?.entries.filter((e) => e.payslipPublishedAt && !e.payslipPaymentDate) ?? [];
+  const savedPaymentDate = run?.paymentDate?.slice(0, 10) ?? '';
+  const paymentDateValue = dateDraft ?? savedPaymentDate;
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['payroll'] });
 
   const publishSelected = useMutation({
     mutationFn: (employeeIds: string[]) =>
       api
-        .post(`/payroll/runs/${runId}/payslips/publish`, {
-          employeeIds,
-          paymentDate: paymentDate || undefined,
-        })
+        .post(`/payroll/runs/${runId}/payslips/publish`, { employeeIds })
         .then((r) => r.data as { published: number; runStatus: string }),
     onSuccess: (result) => {
       setSelected(new Set());
@@ -137,15 +137,22 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
     onError: (err) => toast(payrollApiError(err), 'error'),
   });
 
-  const addMissingDate = useMutation({
-    mutationFn: () =>
+  const saveRunDate = useMutation({
+    mutationFn: (paymentDate: string | null) =>
       api
-        .post(`/payroll/runs/${runId}/payslips/payment-date`, { paymentDate: missingDate })
-        .then((r) => r.data as { updated: number }),
+        .post(`/payroll/runs/${runId}/payment-date`, { paymentDate })
+        .then((r) => r.data as { paymentDate: string | null; payslipsFilled: number }),
     onSuccess: (result) => {
-      setMissingDate('');
+      setDateDraft(null);
       refresh();
-      toast(`Payment date added to ${result.updated} payslip(s)`, 'success');
+      toast(
+        !result.paymentDate
+          ? 'Payment date cleared'
+          : result.payslipsFilled
+            ? `Payment date saved and added to ${result.payslipsFilled} published payslip(s)`
+            : 'Payment date saved — payslips published from this run will show it',
+        'success',
+      );
     },
     onError: (err) => toast(payrollApiError(err), 'error'),
   });
@@ -167,6 +174,7 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
         if (!open) {
           setEntryId(null);
           setSelected(new Set());
+          setDateDraft(null);
           onClose();
         }
       }}
@@ -201,7 +209,7 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
                 runStatus={run.status}
                 entry={entry}
                 canPublish={canPublish}
-                paymentDate={paymentDate}
+                runPaymentDate={savedPaymentDate}
                 onChanged={refresh}
               />
               {!!entry.errors?.length && (
@@ -323,17 +331,54 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
                   </Button>
                 </div>
               )}
-              {selectable && unpublished.length > 0 && (
+              {canPublish && run && run.entries.length > 0 && (
                 <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-canvas p-3">
                   <label className="text-xs text-ink-muted">
-                    <span className="mb-1 block font-medium">Payment date (optional)</span>
+                    <span className="mb-1 block font-medium">Salary payment date</span>
                     <Input
                       type="date"
-                      value={paymentDate}
-                      onChange={(e) => setPaymentDate(e.target.value)}
+                      value={paymentDateValue}
+                      onChange={(e) => setDateDraft(e.target.value)}
                       className="h-9 w-40"
                     />
                   </label>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      !paymentDateValue ||
+                      saveRunDate.isPending ||
+                      (paymentDateValue === savedPaymentDate && !missingPaymentDate.length)
+                    }
+                    onClick={() => saveRunDate.mutate(paymentDateValue)}
+                  >
+                    {saveRunDate.isPending ? 'Saving…' : 'Save date'}
+                  </Button>
+                  {savedPaymentDate && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={saveRunDate.isPending}
+                      onClick={() => saveRunDate.mutate(null)}
+                    >
+                      Clear
+                    </Button>
+                  )}
+                  <p className="w-full text-xs text-ink-muted">
+                    {savedPaymentDate
+                      ? `Payslips published from this run show ${formatDate(savedPaymentDate)} as the payment date.`
+                      : 'Set the date salary is paid before publishing, and every payslip shows it. Without one, payslips show “—” until it is added.'}
+                  </p>
+                  {missingPaymentDate.length > 0 && (
+                    <p className="w-full text-xs font-medium text-amber-700">
+                      {missingPaymentDate.length} published payslip(s) have no payment date — saving
+                      a date adds it to them.
+                    </p>
+                  )}
+                </div>
+              )}
+              {selectable && unpublished.length > 0 && (
+                <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-canvas p-3">
                   <Button
                     size="sm"
                     disabled={!selected.size || publishSelected.isPending}
@@ -362,29 +407,8 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
                   </Button>
                   <p className="text-xs text-ink-muted">
                     Select employees below to publish only their payslips. The run is marked
-                    published once every payslip is. The payment date can be added later.
+                    published once every payslip is.
                   </p>
-                </div>
-              )}
-              {showPayslips && canPublish && missingPaymentDate.length > 0 && (
-                <div className="flex flex-wrap items-end gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                  <p className="w-full text-sm text-amber-800">
-                    {missingPaymentDate.length} published payslip(s) have no payment date.
-                  </p>
-                  <Input
-                    type="date"
-                    aria-label="Payment date for published payslips"
-                    value={missingDate}
-                    onChange={(e) => setMissingDate(e.target.value)}
-                    className="h-9 w-40"
-                  />
-                  <Button
-                    size="sm"
-                    disabled={!missingDate || addMissingDate.isPending}
-                    onClick={() => addMissingDate.mutate()}
-                  >
-                    {addMissingDate.isPending ? 'Saving…' : 'Add payment date'}
-                  </Button>
                 </div>
               )}
               {isLoading || !run ? (
@@ -503,14 +527,15 @@ function EntryPayslip({
   runStatus,
   entry,
   canPublish,
-  paymentDate,
+  runPaymentDate,
   onChanged,
 }: {
   runId: string;
   runStatus: string;
   entry: RunEntry;
   canPublish: boolean;
-  paymentDate: string;
+  /** The run's payment date (YYYY-MM-DD), stamped on the payslip when it is published. */
+  runPaymentDate: string;
   onChanged: () => void;
 }) {
   const toast = useToast();
@@ -527,10 +552,7 @@ function EntryPayslip({
 
   const publish = useMutation({
     mutationFn: () =>
-      api.post(`/payroll/runs/${runId}/payslips/publish`, {
-        employeeIds: [entry.employeeId],
-        paymentDate: paymentDate || undefined,
-      }),
+      api.post(`/payroll/runs/${runId}/payslips/publish`, { employeeIds: [entry.employeeId] }),
     onSuccess: () => {
       onChanged();
       toast(`Payslip published to ${entry.employee.firstName}`, 'success');
@@ -595,9 +617,9 @@ function EntryPayslip({
           )}
           {canPublishThis && (
             <span className="text-xs text-ink-muted">
-              {paymentDate
-                ? `Payment date ${paymentDate}`
-                : 'No payment date yet — it can be added after publishing'}
+              {runPaymentDate
+                ? `Payment date ${formatDate(runPaymentDate)}`
+                : 'No payment date set — go back to the run to set one before publishing'}
             </span>
           )}
         </div>
