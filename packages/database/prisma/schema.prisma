@@ -1451,6 +1451,9 @@ model PayrollRun {
   lockedById             String?
   publishedAt            DateTime?
   closedAt               DateTime?
+  // Salary payment date, set any time (usually before publishing). Publishing stamps it on
+  // each payslip; setting it later fills published payslips that have none.
+  paymentDate            DateTime?        @db.Date
   notes                  String?
   createdAt              DateTime         @default(now())
   updatedAt              DateTime         @updatedAt
