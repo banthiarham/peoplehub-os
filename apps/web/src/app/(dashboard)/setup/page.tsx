@@ -128,6 +128,7 @@ type LegalEntity = {
   address?: string | null;
   city?: string | null;
   state?: string | null;
+  pincode?: string | null;
   country?: string | null;
 };
 
@@ -696,7 +697,7 @@ export default function SetupPage() {
       address: legalEntity?.address ?? location?.address ?? '',
       city: legalEntity?.city ?? location?.city ?? '',
       state: legalEntity?.state ?? location?.state ?? '',
-      pincode: location?.pincode ?? '',
+      pincode: legalEntity?.pincode ?? location?.pincode ?? '',
       locationName: location?.name ?? '',
       departmentsText: '',
     });
@@ -753,6 +754,7 @@ export default function SetupPage() {
         address: companyForm.address.trim() || undefined,
         city: companyForm.city.trim() || undefined,
         state: companyForm.state.trim() || undefined,
+        pincode: companyForm.pincode.trim() || undefined,
         country,
       };
       if (firstLegalEntity?.id) await api.patch(`/legal-entities/${firstLegalEntity.id}`, legalEntityBody);

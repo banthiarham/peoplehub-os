@@ -176,10 +176,10 @@ export function PayrollPayslipView({ document: slip, pdfPath }: PayrollPayslipVi
           </p>
         </div>
 
-        <footer className="mx-5 border-t border-line py-3 text-right">
+        <footer className="mx-5 border-t border-line pb-5 pt-4 text-right">
           {slip.company.signatory && <p className="text-base font-bold italic">{slip.company.signatory}</p>}
           <p className="text-xs text-ink-muted">Authorised Signatory | {slip.company.name}</p>
-          <p className="mt-3 border-t border-line pt-2 text-center text-[11px] text-ink-faint">
+          <p className="mt-4 border-t border-line pt-3 text-center text-[11px] text-ink-faint">
             This is a system-generated payslip and does not require a physical signature.
           </p>
         </footer>

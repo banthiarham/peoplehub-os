@@ -50,6 +50,7 @@ interface LegalEntity {
   address: string | null;
   city: string | null;
   state: string | null;
+  pincode: string | null;
   country: string;
   employees: number;
 }
@@ -334,6 +335,7 @@ function LegalEntitiesCard() {
             address: entity.address ?? '',
             city: entity.city ?? '',
             state: entity.state ?? '',
+            pincode: entity.pincode ?? '',
             country: entity.country,
           },
     );
@@ -471,6 +473,7 @@ const ENTITY_FIELDS: Array<{ key: string; label: string; wide?: boolean }> = [
   { key: 'address', label: 'Address', wide: true },
   { key: 'city', label: 'City' },
   { key: 'state', label: 'State' },
+  { key: 'pincode', label: 'Pincode' },
   { key: 'country', label: 'Country' },
   { key: 'cin', label: 'CIN' },
   { key: 'pan', label: 'PAN' },
@@ -502,9 +505,9 @@ function EntityDialog(props: {
             </div>
           ))}
         </div>
-        <p className="text-xs text-ink-muted">
-          Payslips of employees in this entity print its legal name, signatory and CIN (its GSTIN, or else PAN, when it
-          has no CIN). Without its own street address an entity prints the company address from Setup.
+        <p className="mt-4 rounded-lg bg-canvas px-3 py-2 text-xs leading-relaxed text-ink-muted">
+          Payslips of employees in this entity print its legal name, address (address, city, state and pincode),
+          signatory and CIN — or its GSTIN, else PAN, when it has no CIN.
         </p>
         <DialogFooter>
           <Button variant="outline" onClick={() => props.setEditing(null)}>Cancel</Button>

@@ -16,6 +16,8 @@ export interface PayslipDocument {
   company: {
     name: string;
     address: string | null;
+    /** False when the legal entity's street address or pincode is missing. */
+    addressComplete?: boolean;
     /** The one registration number printed: CIN, else GSTIN, else PAN. */
     registration: { label: 'CIN' | 'GSTIN' | 'PAN'; number: string } | null;
     logoUrl: string | null;

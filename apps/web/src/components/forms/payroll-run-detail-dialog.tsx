@@ -111,14 +111,18 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
   const showPayslips = !!run && PAYSLIP_STATUSES.includes(run.status);
   const selectable = !!run && run.status === 'LOCKED' && canPublish;
   const unpublished = run?.entries.filter((e) => !e.payslipPublishedAt) ?? [];
-  const missingPaymentDate = run?.entries.filter((e) => e.payslipPublishedAt && !e.payslipPaymentDate) ?? [];
+  const missingPaymentDate =
+    run?.entries.filter((e) => e.payslipPublishedAt && !e.payslipPaymentDate) ?? [];
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['payroll'] });
 
   const publishSelected = useMutation({
     mutationFn: (employeeIds: string[]) =>
       api
-        .post(`/payroll/runs/${runId}/payslips/publish`, { employeeIds, paymentDate: paymentDate || undefined })
+        .post(`/payroll/runs/${runId}/payslips/publish`, {
+          employeeIds,
+          paymentDate: paymentDate || undefined,
+        })
         .then((r) => r.data as { published: number; runStatus: string }),
     onSuccess: (result) => {
       setSelected(new Set());
@@ -153,7 +157,8 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
       else next.add(employeeId);
       return next;
     });
-  const allUnpublishedSelected = unpublished.length > 0 && unpublished.every((e) => selected.has(e.employeeId));
+  const allUnpublishedSelected =
+    unpublished.length > 0 && unpublished.every((e) => selected.has(e.employeeId));
 
   return (
     <Dialog
@@ -166,7 +171,9 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
         }
       }}
     >
-      <DialogContent className={`max-h-[85vh] overflow-y-auto ${entry ? 'max-w-3xl' : 'max-w-2xl'}`}>
+      <DialogContent
+        className={`max-h-[85vh] overflow-y-auto ${entry ? 'max-w-3xl' : 'max-w-2xl'}`}
+      >
         {entry && run ? (
           <>
             <DialogHeader>
@@ -188,23 +195,29 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
                 )}
               </DialogTitle>
             </DialogHeader>
-            <EntryPayslip
-              runId={run.id}
-              runStatus={run.status}
-              entry={entry}
-              canPublish={canPublish}
-              paymentDate={paymentDate}
-              onChanged={refresh}
-            />
-            {!!entry.errors?.length && (
-              <IssueList title="Critical issues" variant="destructive" items={entry.errors} />
-            )}
-            {!!entry.warnings?.length && (
-              <IssueList title="Warnings" variant="warning" items={entry.warnings} />
-            )}
-            {!!entry.explanation?.length && (
-              <IssueList title="Calculation explanation" variant="outline" items={entry.explanation} />
-            )}
+            <div className="space-y-4">
+              <EntryPayslip
+                runId={run.id}
+                runStatus={run.status}
+                entry={entry}
+                canPublish={canPublish}
+                paymentDate={paymentDate}
+                onChanged={refresh}
+              />
+              {!!entry.errors?.length && (
+                <IssueList title="Critical issues" variant="destructive" items={entry.errors} />
+              )}
+              {!!entry.warnings?.length && (
+                <IssueList title="Warnings" variant="warning" items={entry.warnings} />
+              )}
+              {!!entry.explanation?.length && (
+                <IssueList
+                  title="Calculation explanation"
+                  variant="outline"
+                  items={entry.explanation}
+                />
+              )}
+            </div>
           </>
         ) : (
           <>
@@ -216,250 +229,264 @@ export function PayrollRunDetailDialog({ runId, onClose }: PayrollRunDetailDialo
               <DialogDescription>
                 {run
                   ? `${run.entries.length} employees · Gross ${formatINR(run.totals.totalGross, true)} · Net ${formatINR(run.totals.totalNet, true)}${
-                      showPayslips ? ` · ${run.publishedPayslips ?? 0} of ${run.entries.length} payslips published` : ''
+                      showPayslips
+                        ? ` · ${run.publishedPayslips ?? 0} of ${run.entries.length} payslips published`
+                        : ''
                     }`
                   : 'Loading run details…'}
               </DialogDescription>
             </DialogHeader>
-            {run?.policyStale && (
-              <div
-                role="alert"
-                className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-medium text-amber-700"
-              >
-                {POLICY_STALE_MESSAGE}
-              </div>
-            )}
-            {run && ((run.totals.errors ?? 0) > 0 || (run.totals.warnings ?? 0) > 0) && (
-              <div className="rounded-lg border border-line bg-canvas p-3 text-sm">
-                {(run.totals.errors ?? 0) > 0 && (
-                  <p className="font-medium text-danger">
-                    {run.totals.errors} critical issue(s) block payroll approval.
+            <div className="space-y-3">
+              {run?.policyStale && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-medium text-amber-700"
+                >
+                  {POLICY_STALE_MESSAGE}
+                </div>
+              )}
+              {run && ((run.totals.errors ?? 0) > 0 || (run.totals.warnings ?? 0) > 0) && (
+                <div className="rounded-lg border border-line bg-canvas p-3 text-sm">
+                  {(run.totals.errors ?? 0) > 0 && (
+                    <p className="font-medium text-danger">
+                      {run.totals.errors} critical issue(s) block payroll approval.
+                    </p>
+                  )}
+                  {(run.totals.warnings ?? 0) > 0 && (
+                    <p className="text-ink-muted">
+                      {run.totals.warnings} warning(s) need payroll review before publishing.
+                    </p>
+                  )}
+                </div>
+              )}
+              {run && run.entries.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() =>
+                      downloadFile(`/payroll/runs/${run.id}/export`, 'payroll-register.csv')
+                    }
+                  >
+                    <Download className="h-3.5 w-3.5" /> Register
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() =>
+                      downloadFile(`/payroll/runs/${run.id}/bank-file`, 'bank-file.csv')
+                    }
+                  >
+                    <Download className="h-3.5 w-3.5" /> Bank file
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() =>
+                      downloadFile(`/payroll/runs/${run.id}/statutory/pf-ecr`, 'pf-ecr.txt')
+                    }
+                  >
+                    <Download className="h-3.5 w-3.5" /> PF ECR
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() =>
+                      downloadFile(`/payroll/runs/${run.id}/statutory/form-16`, 'form-16-data.csv')
+                    }
+                  >
+                    <Download className="h-3.5 w-3.5" /> Form 16
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() =>
+                      downloadFile(`/payroll/runs/${run.id}/statutory/24q`, '24q-tds-data.csv')
+                    }
+                  >
+                    <Download className="h-3.5 w-3.5" /> 24Q
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() =>
+                      downloadFile(`/payroll/runs/${run.id}/accounting/gl`, 'payroll-gl.csv')
+                    }
+                  >
+                    <Download className="h-3.5 w-3.5" /> GL
+                  </Button>
+                </div>
+              )}
+              {selectable && unpublished.length > 0 && (
+                <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-canvas p-3">
+                  <label className="text-xs text-ink-muted">
+                    <span className="mb-1 block font-medium">Payment date (optional)</span>
+                    <Input
+                      type="date"
+                      value={paymentDate}
+                      onChange={(e) => setPaymentDate(e.target.value)}
+                      className="h-9 w-40"
+                    />
+                  </label>
+                  <Button
+                    size="sm"
+                    disabled={!selected.size || publishSelected.isPending}
+                    onClick={() => publishSelected.mutate([...selected])}
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {publishSelected.isPending
+                      ? 'Publishing…'
+                      : `Publish selected (${selected.size})`}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={publishSelected.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Publish ${unpublished.length} remaining payslip(s) to employees?`,
+                        )
+                      ) {
+                        publishSelected.mutate(unpublished.map((e) => e.employeeId));
+                      }
+                    }}
+                  >
+                    Publish all remaining ({unpublished.length})
+                  </Button>
+                  <p className="text-xs text-ink-muted">
+                    Select employees below to publish only their payslips. The run is marked
+                    published once every payslip is. The payment date can be added later.
                   </p>
-                )}
-                {(run.totals.warnings ?? 0) > 0 && (
-                  <p className="text-ink-muted">
-                    {run.totals.warnings} warning(s) need payroll review before publishing.
+                </div>
+              )}
+              {showPayslips && canPublish && missingPaymentDate.length > 0 && (
+                <div className="flex flex-wrap items-end gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                  <p className="w-full text-sm text-amber-800">
+                    {missingPaymentDate.length} published payslip(s) have no payment date.
                   </p>
-                )}
-              </div>
-            )}
-            {run && run.entries.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() =>
-                    downloadFile(`/payroll/runs/${run.id}/export`, 'payroll-register.csv')
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" /> Register
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() =>
-                    downloadFile(`/payroll/runs/${run.id}/bank-file`, 'bank-file.csv')
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" /> Bank file
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() =>
-                    downloadFile(`/payroll/runs/${run.id}/statutory/pf-ecr`, 'pf-ecr.txt')
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" /> PF ECR
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() =>
-                    downloadFile(`/payroll/runs/${run.id}/statutory/form-16`, 'form-16-data.csv')
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" /> Form 16
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() =>
-                    downloadFile(`/payroll/runs/${run.id}/statutory/24q`, '24q-tds-data.csv')
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" /> 24Q
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() =>
-                    downloadFile(`/payroll/runs/${run.id}/accounting/gl`, 'payroll-gl.csv')
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" /> GL
-                </Button>
-              </div>
-            )}
-            {selectable && unpublished.length > 0 && (
-              <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-canvas p-3">
-                <label className="text-xs text-ink-muted">
-                  <span className="mb-1 block font-medium">Payment date (optional)</span>
                   <Input
                     type="date"
-                    value={paymentDate}
-                    onChange={(e) => setPaymentDate(e.target.value)}
+                    aria-label="Payment date for published payslips"
+                    value={missingDate}
+                    onChange={(e) => setMissingDate(e.target.value)}
                     className="h-9 w-40"
                   />
-                </label>
-                <Button
-                  size="sm"
-                  disabled={!selected.size || publishSelected.isPending}
-                  onClick={() => publishSelected.mutate([...selected])}
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  {publishSelected.isPending ? 'Publishing…' : `Publish selected (${selected.size})`}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={publishSelected.isPending}
-                  onClick={() => {
-                    if (window.confirm(`Publish ${unpublished.length} remaining payslip(s) to employees?`)) {
-                      publishSelected.mutate(unpublished.map((e) => e.employeeId));
-                    }
-                  }}
-                >
-                  Publish all remaining ({unpublished.length})
-                </Button>
-                <p className="text-xs text-ink-muted">
-                  Select employees below to publish only their payslips. The run is marked published once every
-                  payslip is. The payment date can be added later.
-                </p>
-              </div>
-            )}
-            {showPayslips && canPublish && missingPaymentDate.length > 0 && (
-              <div className="flex flex-wrap items-end gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                <p className="w-full text-sm text-amber-800">
-                  {missingPaymentDate.length} published payslip(s) have no payment date.
-                </p>
-                <Input
-                  type="date"
-                  aria-label="Payment date for published payslips"
-                  value={missingDate}
-                  onChange={(e) => setMissingDate(e.target.value)}
-                  className="h-9 w-40"
-                />
-                <Button
-                  size="sm"
-                  disabled={!missingDate || addMissingDate.isPending}
-                  onClick={() => addMissingDate.mutate()}
-                >
-                  {addMissingDate.isPending ? 'Saving…' : 'Add payment date'}
-                </Button>
-              </div>
-            )}
-            {isLoading || !run ? (
-              <div className="space-y-2">
-                {[...Array(6)].map((_, i) => (
-                  <Skeleton key={i} className="h-10" />
-                ))}
-              </div>
-            ) : run.entries.length ? (
-              <Table>
-                <THead>
-                  <TR>
-                    {selectable && (
-                      <TH className="w-8">
-                        <input
-                          type="checkbox"
-                          aria-label="Select all unpublished payslips"
-                          checked={allUnpublishedSelected}
-                          disabled={!unpublished.length}
-                          onChange={() =>
-                            setSelected(
-                              allUnpublishedSelected ? new Set() : new Set(unpublished.map((e) => e.employeeId)),
-                            )
-                          }
-                        />
-                      </TH>
-                    )}
-                    <TH>Employee</TH>
-                    <TH>Checks</TH>
-                    {showPayslips && <TH>Payslip</TH>}
-                    <TH className="text-right">Gross</TH>
-                    <TH className="text-right">Deductions</TH>
-                    <TH className="text-right">Net</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {run.entries.map((e) => (
-                    <TR
-                      key={e.id}
-                      className="cursor-pointer hover:bg-primary-50/40"
-                      onClick={() => setEntryId(e.id)}
-                    >
+                  <Button
+                    size="sm"
+                    disabled={!missingDate || addMissingDate.isPending}
+                    onClick={() => addMissingDate.mutate()}
+                  >
+                    {addMissingDate.isPending ? 'Saving…' : 'Add payment date'}
+                  </Button>
+                </div>
+              )}
+              {isLoading || !run ? (
+                <div className="space-y-2">
+                  {[...Array(6)].map((_, i) => (
+                    <Skeleton key={i} className="h-10" />
+                  ))}
+                </div>
+              ) : run.entries.length ? (
+                <Table>
+                  <THead>
+                    <TR>
                       {selectable && (
-                        <TD onClick={(event) => event.stopPropagation()}>
+                        <TH className="w-8">
                           <input
                             type="checkbox"
-                            aria-label={`Select ${e.employee.firstName} ${e.employee.lastName}`}
-                            checked={selected.has(e.employeeId)}
-                            disabled={!!e.payslipPublishedAt}
-                            onChange={() => toggle(e.employeeId)}
+                            aria-label="Select all unpublished payslips"
+                            checked={allUnpublishedSelected}
+                            disabled={!unpublished.length}
+                            onChange={() =>
+                              setSelected(
+                                allUnpublishedSelected
+                                  ? new Set()
+                                  : new Set(unpublished.map((e) => e.employeeId)),
+                              )
+                            }
                           />
-                        </TD>
+                        </TH>
                       )}
-                      <TD>
-                        <span className="block font-medium">
-                          {e.employee.firstName} {e.employee.lastName}
-                        </span>
-                        <span className="block text-xs text-ink-muted">
-                          {e.employee.employeeCode} · {e.employee.department?.name ?? '—'}
-                        </span>
-                      </TD>
-                      <TD>
-                        <div className="flex gap-1">
-                          {!!e.errors?.length && (
-                            <Badge variant="destructive">{e.errors.length} errors</Badge>
-                          )}
-                          {!!e.warnings?.length && (
-                            <Badge variant="warning">{e.warnings.length} warnings</Badge>
-                          )}
-                          {!e.errors?.length && !e.warnings?.length && (
-                            <Badge variant="success">Clear</Badge>
-                          )}
-                        </div>
-                      </TD>
-                      {showPayslips && (
-                        <TD>
-                          <Badge variant={e.payslipPublishedAt ? 'success' : 'outline'}>
-                            {e.payslipPublishedAt ? 'Published' : 'Draft'}
-                          </Badge>
-                        </TD>
-                      )}
-                      <TD className="text-right tabular-nums text-ink-muted">
-                        {formatINR(e.grossPay)}
-                      </TD>
-                      <TD className="text-right tabular-nums text-ink-muted">
-                        −{formatINR(e.totalDeductions)}
-                      </TD>
-                      <TD className="text-right font-medium tabular-nums">{formatINR(e.netPay)}</TD>
+                      <TH>Employee</TH>
+                      <TH>Checks</TH>
+                      {showPayslips && <TH>Payslip</TH>}
+                      <TH className="text-right">Gross</TH>
+                      <TH className="text-right">Deductions</TH>
+                      <TH className="text-right">Net</TH>
                     </TR>
-                  ))}
-                </TBody>
-              </Table>
-            ) : (
-              <p className="py-6 text-center text-sm text-ink-muted">
-                No entries yet — process the run to compute payslips.
-              </p>
-            )}
+                  </THead>
+                  <TBody>
+                    {run.entries.map((e) => (
+                      <TR
+                        key={e.id}
+                        className="cursor-pointer hover:bg-primary-50/40"
+                        onClick={() => setEntryId(e.id)}
+                      >
+                        {selectable && (
+                          <TD onClick={(event) => event.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${e.employee.firstName} ${e.employee.lastName}`}
+                              checked={selected.has(e.employeeId)}
+                              disabled={!!e.payslipPublishedAt}
+                              onChange={() => toggle(e.employeeId)}
+                            />
+                          </TD>
+                        )}
+                        <TD>
+                          <span className="block font-medium">
+                            {e.employee.firstName} {e.employee.lastName}
+                          </span>
+                          <span className="block text-xs text-ink-muted">
+                            {e.employee.employeeCode} · {e.employee.department?.name ?? '—'}
+                          </span>
+                        </TD>
+                        <TD>
+                          <div className="flex gap-1">
+                            {!!e.errors?.length && (
+                              <Badge variant="destructive">{e.errors.length} errors</Badge>
+                            )}
+                            {!!e.warnings?.length && (
+                              <Badge variant="warning">{e.warnings.length} warnings</Badge>
+                            )}
+                            {!e.errors?.length && !e.warnings?.length && (
+                              <Badge variant="success">Clear</Badge>
+                            )}
+                          </div>
+                        </TD>
+                        {showPayslips && (
+                          <TD>
+                            <Badge variant={e.payslipPublishedAt ? 'success' : 'outline'}>
+                              {e.payslipPublishedAt ? 'Published' : 'Draft'}
+                            </Badge>
+                          </TD>
+                        )}
+                        <TD className="text-right tabular-nums text-ink-muted">
+                          {formatINR(e.grossPay)}
+                        </TD>
+                        <TD className="text-right tabular-nums text-ink-muted">
+                          −{formatINR(e.totalDeductions)}
+                        </TD>
+                        <TD className="text-right font-medium tabular-nums">
+                          {formatINR(e.netPay)}
+                        </TD>
+                      </TR>
+                    ))}
+                  </TBody>
+                </Table>
+              ) : (
+                <p className="py-6 text-center text-sm text-ink-muted">
+                  No entries yet — process the run to compute payslips.
+                </p>
+              )}
+            </div>
           </>
         )}
       </DialogContent>
@@ -489,7 +516,11 @@ function EntryPayslip({
   const toast = useToast();
   const base = `/payroll/runs/${runId}/payslips/${entry.employeeId}`;
   const published = !!entry.payslipPublishedAt;
-  const { data: document, isLoading, error } = useQuery<PayslipDocument>({
+  const {
+    data: document,
+    isLoading,
+    error,
+  } = useQuery<PayslipDocument>({
     queryKey: ['payroll', 'runs', runId, 'payslip', entry.employeeId, published],
     queryFn: () => api.get(base).then((r) => r.data),
   });
@@ -530,7 +561,8 @@ function EntryPayslip({
   });
 
   const canPublishThis = canPublish && runStatus === 'LOCKED' && !published;
-  const canWithdrawThis = canPublish && published && (runStatus === 'LOCKED' || runStatus === 'PUBLISHED');
+  const canWithdrawThis =
+    canPublish && published && (runStatus === 'LOCKED' || runStatus === 'PUBLISHED');
   const canAddDate = canPublish && published && !entry.payslipPaymentDate;
 
   return (
@@ -539,7 +571,8 @@ function EntryPayslip({
         <div className="flex flex-wrap items-center gap-2">
           {canPublishThis && (
             <Button size="sm" onClick={() => publish.mutate()} disabled={publish.isPending}>
-              <Send className="h-3.5 w-3.5" /> {publish.isPending ? 'Publishing…' : 'Publish to employee'}
+              <Send className="h-3.5 w-3.5" />{' '}
+              {publish.isPending ? 'Publishing…' : 'Publish to employee'}
             </Button>
           )}
           {canWithdrawThis && (
@@ -562,7 +595,9 @@ function EntryPayslip({
           )}
           {canPublishThis && (
             <span className="text-xs text-ink-muted">
-              {paymentDate ? `Payment date ${paymentDate}` : 'No payment date yet — it can be added after publishing'}
+              {paymentDate
+                ? `Payment date ${paymentDate}`
+                : 'No payment date yet — it can be added after publishing'}
             </span>
           )}
         </div>
@@ -577,10 +612,20 @@ function EntryPayslip({
             onChange={(e) => setDateToAdd(e.target.value)}
             className="h-9 w-40"
           />
-          <Button size="sm" disabled={!dateToAdd || addDate.isPending} onClick={() => addDate.mutate()}>
+          <Button
+            size="sm"
+            disabled={!dateToAdd || addDate.isPending}
+            onClick={() => addDate.mutate()}
+          >
             {addDate.isPending ? 'Saving…' : 'Add payment date'}
           </Button>
         </div>
+      )}
+      {document && document.company.addressComplete === false && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          The company address on this payslip is incomplete. Add the street address and pincode of
+          the employee&apos;s legal entity in Settings → Legal entities.
+        </p>
       )}
       {isLoading ? (
         <Skeleton className="h-96" />
