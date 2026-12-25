@@ -4,6 +4,7 @@ import {
   integerToIndianWords,
   parsePayslipDetails,
   payPeriod,
+  setupCompanyAddress,
 } from './payslip-document';
 import { formatDay, formatRupees } from './payslip-pdf';
 
@@ -74,6 +75,67 @@ describe('payslip document', () => {
       expect(tenantOnly.company).toEqual(expect.objectContaining({ name: 'Acme Tenant Pvt Ltd', address: null }));
     });
 
+    const setup = setupCompanyAddress({ id: 'le-1', address: null, city: 'Bengaluru', state: 'India' }, [
+      { address: null, city: 'Ajmer', state: 'Rajasthan', pincode: null },
+      { address: 'D-825 & D-826, Sector 5, Malviya Nagar', city: 'Jaipur', state: 'Rajasthan', pincode: '302017' },
+    ]);
+
+    it('takes the Setup address whole from one record, never mixing fields', () => {
+      expect(setup).toEqual({
+        primaryLegalEntityId: 'le-1',
+        address: 'D-825 & D-826, Sector 5, Malviya Nagar',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+        pincode: '302017',
+      });
+      // The primary entity's own street wins, with the primary location's pincode.
+      expect(
+        setupCompanyAddress({ id: 'le-1', address: 'Plot 9', city: 'Jaipur', state: 'Rajasthan' }, [
+          { address: null, city: 'Jaipur', state: 'Rajasthan', pincode: '302017' },
+        ]),
+      ).toEqual({ primaryLegalEntityId: 'le-1', address: 'Plot 9', city: 'Jaipur', state: 'Rajasthan', pincode: '302017' });
+    });
+
+    it('prints the complete Setup address when the entity records only a state', () => {
+      const details = buildPayslipDetails(
+        { firstName: 'A', lastName: 'B', employeeCode: 'E1', legalEntity: { id: 'le-2', name: 'Acme', state: 'Rajasthan' } },
+        null,
+        4,
+        2026,
+        setup,
+      );
+      expect(details.company.address).toBe('D-825 & D-826, Sector 5, Malviya Nagar, Jaipur, Rajasthan 302017');
+    });
+
+    it('keeps the own street address of a legal entity other than the primary one', () => {
+      const details = buildPayslipDetails(
+        {
+          firstName: 'A',
+          lastName: 'B',
+          employeeCode: 'E1',
+          legalEntity: { id: 'le-2', name: 'Acme West', address: '12 MG Road', city: 'Pune', state: 'Maharashtra' },
+        },
+        null,
+        4,
+        2026,
+        setup,
+      );
+      expect(details.company.address).toBe('12 MG Road, Pune, Maharashtra');
+    });
+
+    it('prints one registration number: CIN, else GSTIN, else PAN', () => {
+      const registration = (legalEntity: Record<string, string>) =>
+        buildPayslipDetails({ firstName: 'A', lastName: 'B', employeeCode: 'E1', legalEntity: { name: 'Acme', ...legalEntity } }, null, 4, 2026)
+          .company.registration;
+      expect(registration({ cin: 'U62099RJ2024PTC000001', gstin: '08AAACA1234F1Z5', pan: 'AAACA1234F' })).toEqual({
+        label: 'CIN',
+        number: 'U62099RJ2024PTC000001',
+      });
+      expect(registration({ gstin: '08AAACA1234F1Z5', pan: 'AAACA1234F' })).toEqual({ label: 'GSTIN', number: '08AAACA1234F1Z5' });
+      expect(registration({ pan: 'AAACA1234F' })).toEqual({ label: 'PAN', number: 'AAACA1234F' });
+      expect(registration({})).toBeNull();
+    });
+
     it('carries no employee tax or bank identifiers', () => {
       const details = buildPayslipDetails(
         {
@@ -97,6 +159,8 @@ describe('payslip document', () => {
       expect(parsePayslipDetails(JSON.parse(JSON.stringify(details)))).toEqual(details);
       expect(parsePayslipDetails(null)).toBeNull();
       expect(parsePayslipDetails({ version: 99 })).toBeNull();
+      // Version 1 snapshots predate the single registration number and are rebuilt.
+      expect(parsePayslipDetails({ ...details, version: 1 })).toBeNull();
     });
   });
 

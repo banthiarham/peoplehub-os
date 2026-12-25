@@ -8,16 +8,38 @@
  * existed) have no snapshot, and build one from current records with `buildPayslipDetails`.
  */
 
-export const PAYSLIP_DETAILS_VERSION = 1;
+/** Bumped when the snapshot shape changes; older snapshots fall back to current details. */
+export const PAYSLIP_DETAILS_VERSION = 2;
+
+/**
+ * The one registration number printed under the company name. A company must print its CIN
+ * on official documents (Companies Act 2013, s.12(3)(c)); an employer that is not a company
+ * has none, so its GSTIN is used, and failing that its PAN.
+ */
+export interface PayslipRegistration {
+  label: 'CIN' | 'GSTIN' | 'PAN';
+  number: string;
+}
 
 export interface PayslipCompanyDetails {
   name: string;
   address: string | null;
-  cin: string | null;
-  pan: string | null;
-  tan: string | null;
+  registration: PayslipRegistration | null;
   logoUrl: string | null;
   signatory: string | null;
+}
+
+/**
+ * The company address as Setup records it. Saving the Setup company form writes the street,
+ * city and state to the first legal entity and the full address with pincode to the first
+ * location (each by name). See `setupCompanyAddress` for how it is read back.
+ */
+export interface SetupCompanyAddress {
+  primaryLegalEntityId: string | null;
+  address: string | null;
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
 }
 
 /**
@@ -78,11 +100,12 @@ export interface PayslipSourceEmployee {
   department?: { name: string } | null;
   designation?: { name: string } | null;
   legalEntity?: {
+    id?: string;
     name: string;
     legalName?: string | null;
     cin?: string | null;
+    gstin?: string | null;
     pan?: string | null;
-    tan?: string | null;
     address?: string | null;
     city?: string | null;
     state?: string | null;
@@ -112,11 +135,12 @@ export const PAYSLIP_EMPLOYEE_SELECT = {
   designation: { select: { name: true } },
   legalEntity: {
     select: {
+      id: true,
       name: true,
       legalName: true,
       cin: true,
+      gstin: true,
       pan: true,
-      tan: true,
       address: true,
       city: true,
       state: true,
@@ -177,11 +201,81 @@ function joinAddress(parts: Array<string | null | undefined>): string | null {
  * The employee and company details printed on a payslip, from current records. Company
  * details come from the employee's legal entity, falling back to the tenant's name.
  */
+type AddressRecord = { address?: string | null; city?: string | null; state?: string | null; pincode?: string | null };
+
+/**
+ * Setup's company address, taken whole from one record so street, city, state and pincode
+ * always belong together: the primary legal entity when it has a street address (with the
+ * primary location's pincode, which is where Setup stores it); otherwise the first location,
+ * by name, that has a street address; otherwise just the city and state that are known.
+ */
+export function setupCompanyAddress(
+  entity: ({ id: string } & AddressRecord) | null,
+  locations: AddressRecord[],
+): SetupCompanyAddress {
+  const primaryLegalEntityId = entity?.id ?? null;
+  const primaryLocation = locations[0] ?? null;
+  if (entity && clean(entity.address)) {
+    return {
+      primaryLegalEntityId,
+      address: clean(entity.address),
+      city: clean(entity.city) ?? clean(primaryLocation?.city),
+      state: clean(entity.state) ?? clean(primaryLocation?.state),
+      pincode: clean(primaryLocation?.pincode),
+    };
+  }
+  const withStreet = locations.find((location) => clean(location.address));
+  if (withStreet) {
+    return {
+      primaryLegalEntityId,
+      address: clean(withStreet.address),
+      city: clean(withStreet.city),
+      state: clean(withStreet.state),
+      pincode: clean(withStreet.pincode),
+    };
+  }
+  return {
+    primaryLegalEntityId,
+    address: null,
+    city: clean(entity?.city) ?? clean(primaryLocation?.city),
+    state: clean(entity?.state) ?? clean(primaryLocation?.state),
+    pincode: clean(primaryLocation?.pincode),
+  };
+}
+
+/**
+ * The address printed on the payslip. A legal entity other than Setup's primary one that
+ * records its own street address prints it; everyone else prints the Setup company address,
+ * which is the complete one (street, city, state and pincode).
+ */
+function companyAddress(entity: PayslipSourceEmployee['legalEntity'], setup: SetupCompanyAddress | null): string | null {
+  if (entity && clean(entity.address) && (!setup || entity.id !== setup.primaryLegalEntityId)) {
+    return joinAddress([entity.address, entity.city, entity.state]);
+  }
+  if (setup) {
+    const stateLine = [setup.state, setup.pincode].filter(Boolean).join(' ');
+    const address = joinAddress([setup.address, setup.city, stateLine]);
+    if (address) return address;
+  }
+  return entity ? joinAddress([entity.address, entity.city, entity.state]) : null;
+}
+
+function companyRegistration(entity: PayslipSourceEmployee['legalEntity']): PayslipRegistration | null {
+  const cin = clean(entity?.cin);
+  if (cin) return { label: 'CIN', number: cin };
+  const gstin = clean(entity?.gstin);
+  if (gstin) return { label: 'GSTIN', number: gstin };
+  const pan = clean(entity?.pan);
+  if (pan) return { label: 'PAN', number: pan };
+  return null;
+}
+
 export function buildPayslipDetails(
   employee: PayslipSourceEmployee,
   tenant: PayslipSourceTenant | null,
   month: number,
   year: number,
+  setup: SetupCompanyAddress | null = null,
 ): PayslipDetails {
   const entity = employee.legalEntity ?? null;
   const period = payPeriod(month, year, employee.joiningDate, employee.exitDate);
@@ -194,10 +288,8 @@ export function buildPayslipDetails(
         clean(tenant?.legalName) ??
         clean(tenant?.name) ??
         'Company',
-      address: entity ? joinAddress([entity.address, entity.city, entity.state]) : null,
-      cin: clean(entity?.cin),
-      pan: clean(entity?.pan),
-      tan: clean(entity?.tan),
+      address: companyAddress(entity, setup),
+      registration: companyRegistration(entity),
       logoUrl: clean(tenant?.logoUrl),
       signatory: clean(entity?.payslipSignatory),
     },

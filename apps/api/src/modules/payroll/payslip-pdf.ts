@@ -117,13 +117,9 @@ function drawHeader(doc: Doc, slip: PayslipDocument): number {
     doc.text(slip.company.address, x, y, { width: leftWidth });
     y = doc.y + 2;
   }
-  const ids = [
-    slip.company.cin && `CIN: ${slip.company.cin}`,
-    slip.company.pan && `PAN: ${slip.company.pan}`,
-    slip.company.tan && `TAN: ${slip.company.tan}`,
-  ].filter(Boolean) as string[];
-  if (ids.length) {
-    doc.text(ids.join('   ·   '), x, y, { width: leftWidth, lineBreak: false });
+  if (slip.company.registration) {
+    const { label, number } = slip.company.registration;
+    doc.text(`${label}: ${number}`, x, y, { width: leftWidth, lineBreak: false });
     y += 12;
   }
 

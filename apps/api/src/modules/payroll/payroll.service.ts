@@ -37,6 +37,7 @@ import {
   parsePayslipDetails,
   PAYSLIP_EMPLOYEE_SELECT,
   PayslipDocument,
+  setupCompanyAddress,
 } from './payslip-document';
 import { payslipFileName, renderPayslipPdf } from './payslip-pdf';
 
@@ -1295,7 +1296,7 @@ export class PayrollService {
     );
     const toPublish = targets.filter((entry) => !alreadyPublished.has(entry.employeeId));
 
-    const [employees, tenant] = await Promise.all([
+    const [employees, tenant, setupAddress] = await Promise.all([
       toPublish.length
         ? this.prisma.employee.findMany({
             where: { tenantId, id: { in: toPublish.map((entry) => entry.employeeId) } },
@@ -1305,6 +1306,7 @@ export class PayrollService {
       toPublish.length
         ? this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, legalName: true, logoUrl: true } })
         : Promise.resolve(null),
+      toPublish.length ? this.setupCompanyAddress(tenantId) : Promise.resolve(null),
     ]);
     const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
     const paymentDate = this.payslipPaymentDate(options.paymentDate);
@@ -1324,7 +1326,7 @@ export class PayrollService {
           lopDays: entry.lopDays,
           payableDays: entry.payableDays,
           paymentDate,
-          details: buildPayslipDetails(employee, tenant, run.month, run.year) as unknown as Prisma.InputJsonValue,
+          details: buildPayslipDetails(employee, tenant, run.month, run.year, setupAddress) as unknown as Prisma.InputJsonValue,
           publishedAt,
         };
         await tx.payslip.upsert({
@@ -1557,12 +1559,31 @@ export class PayrollService {
   }
 
   private async currentPayslipDetails(tenantId: string, employeeId: string, month: number, year: number) {
-    const [employee, tenant] = await Promise.all([
+    const [employee, tenant, setupAddress] = await Promise.all([
       this.prisma.employee.findFirst({ where: { id: employeeId, tenantId }, select: PAYSLIP_EMPLOYEE_SELECT }),
       this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, legalName: true, logoUrl: true } }),
+      this.setupCompanyAddress(tenantId),
     ]);
     if (!employee) throw new NotFoundException('Employee not found');
-    return buildPayslipDetails(employee, tenant, month, year);
+    return buildPayslipDetails(employee, tenant, month, year, setupAddress);
+  }
+
+  /** The company address from Setup's records; see `setupCompanyAddress`. */
+  private async setupCompanyAddress(tenantId: string) {
+    const [entity, locations] = await Promise.all([
+      this.prisma.legalEntity.findFirst({
+        where: { tenantId },
+        orderBy: { name: 'asc' },
+        select: { id: true, address: true, city: true, state: true },
+      }),
+      this.prisma.location.findMany({
+        where: { tenantId },
+        orderBy: { name: 'asc' },
+        select: { address: true, city: true, state: true, pincode: true },
+        take: 100,
+      }),
+    ]);
+    return setupCompanyAddress(entity, locations);
   }
 
   /**
@@ -1587,15 +1608,16 @@ export class PayrollService {
   >(tenantId: string, slips: T[]): Promise<Array<T & { document: PayslipDocument }>> {
     const legacy = slips.filter((slip) => !parsePayslipDetails(slip.details));
     const legacyIds = [...new Set(legacy.map((slip) => slip.employeeId))];
-    const [employees, tenant] = legacyIds.length
+    const [employees, tenant, setupAddress] = legacyIds.length
       ? await Promise.all([
           this.prisma.employee.findMany({
             where: { tenantId, id: { in: legacyIds } },
             select: { id: true, ...PAYSLIP_EMPLOYEE_SELECT },
           }),
           this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, legalName: true, logoUrl: true } }),
+          this.setupCompanyAddress(tenantId),
         ])
-      : [[], null];
+      : [[], null, null];
     const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
 
     return slips.map((slip) => {
@@ -1603,8 +1625,8 @@ export class PayrollService {
       if (!details) {
         const employee = employeeById.get(slip.employeeId);
         details = employee
-          ? buildPayslipDetails(employee, tenant, slip.month, slip.year)
-          : buildPayslipDetails({ firstName: 'Employee', lastName: '', employeeCode: '' }, tenant, slip.month, slip.year);
+          ? buildPayslipDetails(employee, tenant, slip.month, slip.year, setupAddress)
+          : buildPayslipDetails({ firstName: 'Employee', lastName: '', employeeCode: '' }, tenant, slip.month, slip.year, setupAddress);
       }
       const document = buildPayslipDocument({
         status: slip.publishedAt ? 'PUBLISHED' : 'DRAFT',
