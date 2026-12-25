@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   IsBoolean,
   IsArray,
   IsDateString,
@@ -10,6 +12,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   Min,
   ValidateNested,
@@ -311,6 +314,53 @@ export class UpdatePayrollInputDto {
   @IsOptional()
   @IsBoolean()
   taxable?: boolean;
+}
+
+export class SetRunPaymentDateDto {
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Salary payment date of the run (YYYY-MM-DD); null clears it',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'paymentDate must be YYYY-MM-DD' })
+  paymentDate?: string | null;
+}
+
+export class PublishRunDto {
+  @ApiPropertyOptional({
+    description: "Salary payment date printed on the payslips (YYYY-MM-DD). Defaults to the run's payment date.",
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'paymentDate must be YYYY-MM-DD' })
+  paymentDate?: string;
+}
+
+export class PublishPayslipsDto extends PublishRunDto {
+  @ApiProperty({ type: [String], description: 'Employees of the run whose payslips to publish' })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  employeeIds!: string[];
+}
+
+export class SetPayslipPaymentDateDto {
+  @ApiProperty({ description: 'Salary payment date printed on the payslips (YYYY-MM-DD)' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'paymentDate must be YYYY-MM-DD' })
+  paymentDate!: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Employees whose payslips to update; omit to fill every published payslip in the run that has no date',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  employeeIds?: string[];
 }
 
 export class OverrideWarningsDto {

@@ -175,6 +175,15 @@ describe('action-level gating', () => {
     }
   });
 
+  it('shows payslip publish controls only to the roles the publish API admits', () => {
+    for (const roleName of [ROLE.tenantOwner, ROLE.payrollAdmin, ROLE.hrAdmin]) {
+      expect(allows(viewer([roleName]), 'payrollPublish')).toBe(true);
+    }
+    for (const roleName of [ROLE.financeAdmin, ROLE.auditor, ROLE.leadership, ROLE.manager, ROLE.employee]) {
+      expect(allows(viewer([roleName], ['payroll:read']), 'payrollPublish')).toBe(false);
+    }
+  });
+
   it('still lets Finance Admin and HR Admin see payroll itself', () => {
     expect(allows(viewer([ROLE.hrAdmin]), 'payroll')).toBe(true);
     expect(allows(viewer([ROLE.financeAdmin], ['payroll:read']), 'payroll')).toBe(true);

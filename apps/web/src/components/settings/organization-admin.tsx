@@ -45,7 +45,12 @@ interface LegalEntity {
   pan: string | null;
   tan: string | null;
   gstin: string | null;
+  cin: string | null;
+  payslipSignatory: string | null;
+  address: string | null;
+  city: string | null;
   state: string | null;
+  pincode: string | null;
   country: string;
   employees: number;
 }
@@ -325,7 +330,12 @@ function LegalEntitiesCard() {
             pan: entity.pan ?? '',
             tan: entity.tan ?? '',
             gstin: entity.gstin ?? '',
+            cin: entity.cin ?? '',
+            payslipSignatory: entity.payslipSignatory ?? '',
+            address: entity.address ?? '',
+            city: entity.city ?? '',
             state: entity.state ?? '',
+            pincode: entity.pincode ?? '',
             country: entity.country,
           },
     );
@@ -457,6 +467,21 @@ function OrgUnitCard({ kind, label }: { kind: UnitKind; label: string }) {
   );
 }
 
+const ENTITY_FIELDS: Array<{ key: string; label: string; wide?: boolean }> = [
+  { key: 'name', label: 'Name' },
+  { key: 'legalName', label: 'Legal name' },
+  { key: 'address', label: 'Address', wide: true },
+  { key: 'city', label: 'City' },
+  { key: 'state', label: 'State' },
+  { key: 'pincode', label: 'Pincode' },
+  { key: 'country', label: 'Country' },
+  { key: 'cin', label: 'CIN' },
+  { key: 'pan', label: 'PAN' },
+  { key: 'tan', label: 'TAN' },
+  { key: 'gstin', label: 'GSTIN' },
+  { key: 'payslipSignatory', label: 'Payslip signatory name' },
+];
+
 function EntityDialog(props: {
   editing: LegalEntity | 'new' | null;
   setEditing: (v: LegalEntity | 'new' | null) => void;
@@ -472,12 +497,18 @@ function EntityDialog(props: {
           <DialogTitle>{props.editing === 'new' ? 'New legal entity' : 'Edit legal entity'}</DialogTitle>
         </DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">
-          {['name', 'legalName', 'pan', 'tan', 'gstin', 'state', 'country'].map((key) => (
-            <Labeled key={key} label={key}>
-              <Input value={props.form[key] ?? ''} onChange={(e) => props.setForm((f) => ({ ...f, [key]: e.target.value }))} />
-            </Labeled>
+          {ENTITY_FIELDS.map(({ key, label, wide }) => (
+            <div key={key} className={wide ? 'sm:col-span-2' : undefined}>
+              <Labeled label={label}>
+                <Input value={props.form[key] ?? ''} onChange={(e) => props.setForm((f) => ({ ...f, [key]: e.target.value }))} />
+              </Labeled>
+            </div>
           ))}
         </div>
+        <p className="mt-4 rounded-lg bg-canvas px-3 py-2 text-xs leading-relaxed text-ink-muted">
+          Payslips of employees in this entity print its legal name, address (address, city, state and pincode),
+          signatory and CIN — or its GSTIN, else PAN, when it has no CIN.
+        </p>
         <DialogFooter>
           <Button variant="outline" onClick={() => props.setEditing(null)}>Cancel</Button>
           <Button onClick={props.save} disabled={!props.form.name || props.pending}>{props.pending ? 'Saving…' : 'Save'}</Button>

@@ -17,6 +17,10 @@ import {
   OverrideWarningsDto,
   PageDto,
   PreviewSalaryStructureDto,
+  PublishPayslipsDto,
+  PublishRunDto,
+  SetPayslipPaymentDateDto,
+  SetRunPaymentDateDto,
   RespondExpenseClarificationDto,
   UpdatePayrollInputDto,
   UpsertSalaryStructureDto,
@@ -289,9 +293,74 @@ export class PayrollController {
   @Post('runs/:id/publish')
   @Roles(...PAYROLL_ROLES)
   @Scopes('payroll:write')
-  @ApiOperation({ summary: 'Publish payslips to employees' })
-  publishRun(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.payroll.publishRun(user.tenantId, id, user.userId);
+  @ApiOperation({ summary: 'Publish every unpublished payslip in a locked run' })
+  publishRun(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: PublishRunDto = {}) {
+    return this.payroll.publishRun(user.tenantId, id, user.userId, { paymentDate: dto?.paymentDate });
+  }
+
+  // Same roles as publishing the whole run: publishing a subset is the same act, smaller.
+  @Post('runs/:id/payslips/publish')
+  @Roles(...PAYROLL_ROLES)
+  @Scopes('payroll:write')
+  @ApiOperation({ summary: 'Publish payslips of selected employees in a locked run' })
+  publishPayslips(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: PublishPayslipsDto) {
+    return this.payroll.publishPayslips(user.tenantId, id, user.userId, {
+      employeeIds: dto.employeeIds,
+      paymentDate: dto.paymentDate,
+    });
+  }
+
+  @Post('runs/:id/payment-date')
+  @Roles(...PAYROLL_ROLES)
+  @Scopes('payroll:write')
+  @ApiOperation({ summary: 'Set or clear the salary payment date of a run, before or after publishing' })
+  setRunPaymentDate(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: SetRunPaymentDateDto) {
+    return this.payroll.setRunPaymentDate(user.tenantId, id, user.userId, dto.paymentDate ?? null);
+  }
+
+  @Post('runs/:id/payslips/payment-date')
+  @Roles(...PAYROLL_ROLES)
+  @Scopes('payroll:write')
+  @ApiOperation({ summary: 'Set the payment date on published payslips of a run' })
+  setPayslipPaymentDate(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: SetPayslipPaymentDateDto) {
+    return this.payroll.setPayslipPaymentDate(user.tenantId, id, user.userId, {
+      paymentDate: dto.paymentDate,
+      employeeIds: dto.employeeIds,
+    });
+  }
+
+  @Post('runs/:id/payslips/:employeeId/unpublish')
+  @Roles(...PAYROLL_ROLES)
+  @Scopes('payroll:write')
+  @ApiOperation({ summary: "Withdraw one employee's published payslip before the run is closed" })
+  unpublishPayslip(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Param('employeeId') employeeId: string,
+  ) {
+    return this.payroll.unpublishPayslip(user.tenantId, id, employeeId, user.userId);
+  }
+
+  @Get('runs/:id/payslips/:employeeId')
+  @Roles(...PAYROLL_ROLES)
+  @Scopes('payroll:read')
+  @ApiOperation({ summary: 'Payslip document for one employee of a run (DRAFT until published)' })
+  runPayslip(@CurrentUser() user: AuthUser, @Param('id') id: string, @Param('employeeId') employeeId: string) {
+    return this.payroll.runPayslipDocument(user, id, employeeId);
+  }
+
+  @Get('runs/:id/payslips/:employeeId/pdf')
+  @Roles(...PAYROLL_ROLES)
+  @Scopes('payroll:read')
+  @ApiOperation({ summary: 'Download one employee payslip of a run as PDF (DRAFT until published)' })
+  async runPayslipPdf(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Param('employeeId') employeeId: string,
+    @Res({ passthrough: true }) res: FastifyReply,
+  ) {
+    const { pdf, fileName } = await this.payroll.runPayslipPdf(user, id, employeeId);
+    return this.sendPdf(res, pdf, fileName);
   }
 
   @Patch('runs/:id/close')
@@ -307,10 +376,27 @@ export class PayrollController {
     return this.payroll.myPayslips(user);
   }
 
+  // Scoping is the service's: payroll administrators read any payslip, everyone else only
+  // their own published ones, else 404. `payroll:read` alone cannot decide it - employees
+  // hold that scope too.
   @Get('payslips/:id')
+  @SelfService()
   @Scopes('payroll:read')
   getPayslip(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.payroll.getPayslip(user.tenantId, id);
+    return this.payroll.getPayslip(user, id);
+  }
+
+  @Get('payslips/:id/pdf')
+  @SelfService()
+  @Scopes('payroll:read')
+  @ApiOperation({ summary: 'Download a payslip as PDF (own payslips, or any for payroll administrators)' })
+  async payslipPdf(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: FastifyReply,
+  ) {
+    const { pdf, fileName } = await this.payroll.payslipPdf(user, id);
+    return this.sendPdf(res, pdf, fileName);
   }
 
   @Get('stats')
@@ -486,5 +572,13 @@ export class PayrollController {
   @Scopes('payroll:read')
   loanInstallments(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.payroll.listLoanInstallments(user.tenantId, id);
+  }
+
+  /** Payslips carry salary and bank details: never cached by the browser or a proxy. */
+  private sendPdf(res: FastifyReply, pdf: Buffer, fileName: string) {
+    res.header('Content-Type', 'application/pdf');
+    res.header('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.header('Cache-Control', 'private, no-store');
+    return pdf;
   }
 }

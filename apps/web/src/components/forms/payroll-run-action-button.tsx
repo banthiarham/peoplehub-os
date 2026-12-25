@@ -26,9 +26,9 @@ interface RunAction {
   run: (id: string) => Promise<unknown>;
   /**
    * Which capability the API requires. Process/approve/lock/close are restricted to
-   * PAYROLL_LIFECYCLE_ROLES; publish stays on the wider payroll administration set.
+   * PAYROLL_LIFECYCLE_ROLES; publish stays on the wider PAYROLL_ROLES set (payrollPublish).
    */
-  capability: 'payrollLifecycle' | 'payroll';
+  capability: 'payrollLifecycle' | 'payrollPublish';
 }
 
 const RUN_ACTIONS: Record<string, RunAction> = {
@@ -65,7 +65,7 @@ const RUN_ACTIONS: Record<string, RunAction> = {
     label: 'Publish payslips',
     success: 'Payslips published',
     run: (id) => api.post(`/payroll/runs/${id}/publish`),
-    capability: 'payroll',
+    capability: 'payrollPublish',
   },
   PUBLISHED: {
     label: 'Close',

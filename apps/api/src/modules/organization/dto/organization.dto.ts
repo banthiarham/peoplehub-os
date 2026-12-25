@@ -146,6 +146,18 @@ export class CreateLegalEntityDto {
   @Matches(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/, { message: 'gstin must be a valid GSTIN' })
   gstin?: string;
 
+  @ApiPropertyOptional({ description: 'Corporate Identification Number, e.g. U62099RJ2024PTC095231' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$/, { message: 'cin must be a valid CIN' })
+  cin?: string;
+
+  @ApiPropertyOptional({ description: 'Name printed above "Authorised Signatory" on payslips' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  payslipSignatory?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -183,6 +195,12 @@ export class CreateLegalEntityDto {
   @IsString()
   @MaxLength(100)
   state?: string;
+
+  @ApiPropertyOptional({ description: 'Six-digit PIN code of the registered address' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'pincode must contain 6 digits' })
+  pincode?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

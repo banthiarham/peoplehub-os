@@ -382,9 +382,15 @@ model LegalEntity {
   pfRegistrationNumber  String?
   esiRegistrationNumber String?
   ptRegistrationNumber  String?
+  // Corporate Identification Number, printed in the payslip header.
+  cin                   String?
+  // Name printed above "Authorised Signatory" on payslips; omitted when null.
+  payslipSignatory      String?
+  // Registered address printed on payslips: address, city, state and pincode.
   address               String?
   city                  String?
   state                 String?
+  pincode               String?
   country               String   @default("IN")
   payrollSettings       Json?
   bankDetails           Json?
@@ -1445,6 +1451,9 @@ model PayrollRun {
   lockedById             String?
   publishedAt            DateTime?
   closedAt               DateTime?
+  // Salary payment date, set any time (usually before publishing). Publishing stamps it on
+  // each payslip; setting it later fills published payslips that have none.
+  paymentDate            DateTime?        @db.Date
   notes                  String?
   createdAt              DateTime         @default(now())
   updatedAt              DateTime         @updatedAt
@@ -1496,6 +1505,14 @@ model Payslip {
   totalDeductions Float
   netPay          Float
   components      Json
+  // Day counts and payment date as they stood when the payslip was published.
+  lopDays         Float?
+  payableDays     Float?
+  paymentDate     DateTime? @db.Date
+  // Employee and company details frozen at publication (see payslip-document.ts), so a
+  // later promotion, address or bank change does not rewrite an issued payslip. Null on
+  // payslips published before this existed; those fall back to current details.
+  details         Json?
   pdfKey          String?
   publishedAt     DateTime?
   createdAt       DateTime  @default(now())

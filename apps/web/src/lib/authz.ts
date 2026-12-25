@@ -119,6 +119,15 @@ export const CAPABILITY = {
     roles: [ROLE.tenantOwner, ROLE.payrollAdmin, ROLE.hrAdmin, ROLE.financeAdmin, ROLE.auditor, ROLE.leadership],
     scopes: ['payroll:read'],
   },
+  /**
+   * PAYROLL_ROLES with `payroll:write`: publish payslips (all or selected) and withdraw one.
+   * Narrower than `payroll` - Finance Admin, Auditor and Leadership can read a run but the
+   * API refuses them a publish.
+   */
+  payrollPublish: {
+    roles: [ROLE.tenantOwner, ROLE.payrollAdmin, ROLE.hrAdmin],
+    scopes: ['payroll:write'],
+  },
   /** PAYROLL_LIFECYCLE_ROLES: process, approve, lock, close, override warnings. */
   payrollLifecycle: {
     roles: [ROLE.tenantOwner, ROLE.payrollAdmin],
