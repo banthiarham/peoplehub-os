@@ -2505,14 +2505,61 @@ describe('PayrollService', () => {
   });
 
   describe('payslip publication', () => {
-    function publishHarness(entries: Array<Record<string, unknown>>) {
-      const prisma = {
-        payslip: { upsert: jest.fn().mockResolvedValue({}) },
-        payrollRun: { update: jest.fn().mockResolvedValue({}) },
+    /**
+     * Prisma double for publication. Payslip rows live in `store`, so the count that decides
+     * whether the run is fully published sees what the same call just upserted.
+     */
+    function publishHarness(
+      entries: Array<Record<string, unknown>>,
+      options: { existing?: Array<{ employeeId: string; payrollRunId: string; publishedAt: Date | null }> } = {},
+    ) {
+      const store = [...(options.existing ?? [])].map((row) => ({ ...row }));
+      const prisma: any = {
+        payslip: {
+          findMany: jest.fn(async ({ where }: any) =>
+            store.filter((row) => where.employeeId.in.includes(row.employeeId)),
+          ),
+          upsert: jest.fn(async ({ where, create, update }: any) => {
+            const key = where.employeeId_month_year;
+            const row = store.find((r) => r.employeeId === key.employeeId);
+            if (row) Object.assign(row, update);
+            else store.push({ ...create });
+            return {};
+          }),
+          count: jest.fn(async ({ where }: any) =>
+            store.filter(
+              (row) =>
+                row.payrollRunId === where.payrollRunId &&
+                row.publishedAt &&
+                where.employeeId.in.includes(row.employeeId),
+            ).length,
+          ),
+        },
+        employee: {
+          findMany: jest.fn(async ({ where }: any) =>
+            where.id.in.map((id: string) => ({
+              id,
+              firstName: 'Asha',
+              lastName: id,
+              employeeCode: `E-${id}`,
+              pan: 'ABCDE1234F',
+              uan: null,
+              bankDetails: { accountNumber: '50100234564521', bankName: 'HDFC Bank' },
+              joiningDate: null,
+              exitDate: null,
+              department: { name: 'Accounts' },
+              designation: { name: 'Accountant' },
+              legalEntity: { name: 'Acme', legalName: 'Acme Private Limited', cin: 'U62099RJ2024PTC000001', address: 'Sector 5', city: 'Jaipur', state: 'Rajasthan', payslipSignatory: 'A. Signer' },
+            })),
+          ),
+        },
+        tenant: { findUnique: jest.fn().mockResolvedValue({ name: 'Acme', legalName: null, logoUrl: null }) },
+        payrollRun: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
         expenseClaim: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       };
+      prisma.$transaction = jest.fn(async (fn: (tx: any) => unknown) => fn(prisma));
       const service = new PayrollService(prisma as any, {} as any, {} as any, stubDenominators() as any, {} as any);
-      return { prisma, service, entries };
+      return { prisma, service, entries, store };
     }
 
     it('creates the payslip with the processed values on first publication', async () => {
@@ -2533,8 +2580,10 @@ describe('PayrollService', () => {
         ],
       } as any);
 
-      await expect(service.publishRun('tenant-1', 'run-1', 'user-1')).resolves.toEqual({
+      await expect(service.publishRun('tenant-1', 'run-1', 'user-1')).resolves.toMatchObject({
         published: 1,
+        total: 1,
+        runStatus: 'PUBLISHED',
       });
       expect(prisma.payslip.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2598,7 +2647,7 @@ describe('PayrollService', () => {
       await service.publishRun('tenant-1', 'run-2', 'user-1');
 
       expect(prisma.payslip.upsert).toHaveBeenCalledTimes(2);
-      const keys = prisma.payslip.upsert.mock.calls.map((call) => call[0].where.employeeId_month_year);
+      const keys = prisma.payslip.upsert.mock.calls.map((call: any) => call[0].where.employeeId_month_year);
       expect(keys).toEqual([
         { employeeId: 'emp-1', month: 7, year: 2026 },
         { employeeId: 'emp-2', month: 7, year: 2026 },
@@ -2627,6 +2676,427 @@ describe('PayrollService', () => {
         month: 8,
         year: 2026,
       });
+    });
+
+    function lockedRun(entryIds: string[], extra: Record<string, unknown> = {}) {
+      return {
+        id: 'run-9',
+        month: 4,
+        year: 2026,
+        status: 'LOCKED',
+        entries: entryIds.map((employeeId) => ({
+          employeeId,
+          grossPay: 20000,
+          totalDeductions: 200,
+          netPay: 19800,
+          lopDays: 1,
+          payableDays: 29,
+          components: [{ code: 'BASIC', name: 'Basic', type: 'EARNING', monthly: 20000 }],
+        })),
+        ...extra,
+      } as any;
+    }
+
+    it('publishes only the selected employees and keeps the run LOCKED', async () => {
+      const { prisma, service } = publishHarness([]);
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1', 'emp-2', 'emp-3']));
+
+      await expect(
+        service.publishPayslips('tenant-1', 'run-9', 'user-1', { employeeIds: ['emp-2'] }),
+      ).resolves.toEqual({ published: 1, alreadyPublished: 0, total: 3, runStatus: 'LOCKED' });
+
+      expect(prisma.payslip.upsert).toHaveBeenCalledTimes(1);
+      expect(prisma.payslip.upsert.mock.calls[0][0].where.employeeId_month_year.employeeId).toBe('emp-2');
+      expect(prisma.payrollRun.updateMany).not.toHaveBeenCalled();
+      // Claims are paid for the published employee only, not the whole run.
+      expect(prisma.expenseClaim.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ reimbursedInPayrollRunId: 'run-9', employeeId: { in: ['emp-2'] } }),
+        }),
+      );
+    });
+
+    it('moves the run to PUBLISHED once the last employee is published', async () => {
+      const { prisma, service } = publishHarness([], {
+        existing: [{ employeeId: 'emp-1', payrollRunId: 'run-9', publishedAt: new Date('2026-05-01') }],
+      });
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1', 'emp-2']));
+
+      await expect(service.publishRun('tenant-1', 'run-9', 'user-1')).resolves.toEqual({
+        published: 1,
+        alreadyPublished: 1,
+        total: 2,
+        runStatus: 'PUBLISHED',
+      });
+
+      // emp-1 was already published from this run and is not re-issued.
+      expect(prisma.payslip.upsert).toHaveBeenCalledTimes(1);
+      expect(prisma.payslip.upsert.mock.calls[0][0].where.employeeId_month_year.employeeId).toBe('emp-2');
+      expect(prisma.payrollRun.updateMany).toHaveBeenCalledWith({
+        where: { id: 'run-9', tenantId: 'tenant-1', status: 'LOCKED' },
+        data: { status: 'PUBLISHED', publishedAt: expect.any(Date) },
+      });
+    });
+
+    it('finishes the run on a call that has nothing new to publish', async () => {
+      const { prisma, service } = publishHarness([], {
+        existing: [
+          { employeeId: 'emp-1', payrollRunId: 'run-9', publishedAt: new Date() },
+          { employeeId: 'emp-2', payrollRunId: 'run-9', publishedAt: new Date() },
+        ],
+      });
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1', 'emp-2']));
+
+      await expect(service.publishRun('tenant-1', 'run-9', 'user-1')).resolves.toMatchObject({
+        published: 0,
+        runStatus: 'PUBLISHED',
+      });
+      expect(prisma.payslip.upsert).not.toHaveBeenCalled();
+      expect(prisma.expenseClaim.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('re-issues a payslip that another run published for the same period', async () => {
+      const { prisma, service } = publishHarness([], {
+        existing: [{ employeeId: 'emp-1', payrollRunId: 'run-old', publishedAt: new Date() }],
+      });
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1']));
+
+      await service.publishRun('tenant-1', 'run-9', 'user-1');
+
+      expect(prisma.payslip.upsert).toHaveBeenCalledTimes(1);
+      expect(prisma.payslip.upsert.mock.calls[0][0].update.payrollRunId).toBe('run-9');
+    });
+
+    it('rejects an employee who is not in the run', async () => {
+      const { prisma, service } = publishHarness([]);
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1']));
+
+      await expect(
+        service.publishPayslips('tenant-1', 'run-9', 'user-1', { employeeIds: ['emp-1', 'emp-x'] }),
+      ).rejects.toThrow('Not in this payroll run: emp-x');
+      expect(prisma.payslip.upsert).not.toHaveBeenCalled();
+    });
+
+    it('refuses to publish from a run that is not LOCKED', async () => {
+      const { service } = publishHarness([]);
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1'], { status: 'APPROVED' }));
+
+      await expect(
+        service.publishPayslips('tenant-1', 'run-9', 'user-1', { employeeIds: ['emp-1'] }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('freezes employee and company details, day counts and payment date on the payslip', async () => {
+      const { prisma, service } = publishHarness([]);
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1']));
+
+      await service.publishPayslips('tenant-1', 'run-9', 'user-1', {
+        employeeIds: ['emp-1'],
+        paymentDate: '2026-05-05',
+      });
+
+      const create = prisma.payslip.upsert.mock.calls[0][0].create;
+      expect(create).toEqual(
+        expect.objectContaining({
+          lopDays: 1,
+          payableDays: 29,
+          paymentDate: new Date('2026-05-05T00:00:00.000Z'),
+        }),
+      );
+      expect(create.details).toEqual(
+        expect.objectContaining({
+          version: 1,
+          periodStart: '2026-04-01',
+          periodEnd: '2026-04-30',
+          company: expect.objectContaining({ name: 'Acme Private Limited', cin: 'U62099RJ2024PTC000001', signatory: 'A. Signer' }),
+          employee: { name: 'Asha emp-1', code: 'E-emp-1', designation: 'Accountant', department: 'Accounts' },
+        }),
+      );
+      // Employee PAN and bank details are not printed, so they are not stored either.
+      expect(JSON.stringify(create.details)).not.toMatch(/ABCDE1234F|50100234564521|HDFC/);
+    });
+
+    it('leaves the payment date empty when none is given', async () => {
+      const { prisma, service } = publishHarness([]);
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1']));
+
+      await service.publishPayslips('tenant-1', 'run-9', 'user-1', { employeeIds: ['emp-1'] });
+
+      expect(prisma.payslip.upsert.mock.calls[0][0].create.paymentDate).toBeNull();
+    });
+
+    it('rejects an impossible payment date', async () => {
+      const { service } = publishHarness([]);
+      jest.spyOn(service, 'getRun').mockResolvedValue(lockedRun(['emp-1']));
+
+      await expect(
+        service.publishPayslips('tenant-1', 'run-9', 'user-1', { employeeIds: ['emp-1'], paymentDate: '2026-02-30' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('payslip withdrawal', () => {
+    function withdrawHarness(runStatus: string, slip: Record<string, unknown> | null = { id: 'slip-1', publishedAt: new Date() }) {
+      const prisma: any = {
+        payrollRun: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'run-9', tenantId: 'tenant-1', status: runStatus }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        payslip: {
+          findFirst: jest.fn().mockResolvedValue(slip),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        expenseClaim: { updateMany: jest.fn() },
+      };
+      prisma.$transaction = jest.fn(async (fn: (tx: any) => unknown) => fn(prisma));
+      const service = new PayrollService(prisma as any, {} as any, {} as any, stubDenominators() as any, {} as any);
+      return { prisma, service };
+    }
+
+    it('hides the payslip and returns a PUBLISHED run to LOCKED', async () => {
+      const { prisma, service } = withdrawHarness('PUBLISHED');
+
+      await expect(service.unpublishPayslip('tenant-1', 'run-9', 'emp-1', 'user-1')).resolves.toEqual({
+        withdrawn: true,
+        runStatus: 'LOCKED',
+      });
+      expect(prisma.payslip.findFirst).toHaveBeenCalledWith({
+        where: { tenantId: 'tenant-1', payrollRunId: 'run-9', employeeId: 'emp-1', publishedAt: { not: null } },
+      });
+      expect(prisma.payslip.update).toHaveBeenCalledWith({ where: { id: 'slip-1' }, data: { publishedAt: null } });
+      expect(prisma.payrollRun.updateMany).toHaveBeenCalledWith({
+        where: { id: 'run-9', tenantId: 'tenant-1', status: 'PUBLISHED' },
+        data: { status: 'LOCKED', publishedAt: null },
+      });
+      // Reimbursements already marked paid are not reopened.
+      expect(prisma.expenseClaim.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('leaves a LOCKED run as it is', async () => {
+      const { prisma, service } = withdrawHarness('LOCKED');
+
+      await service.unpublishPayslip('tenant-1', 'run-9', 'emp-1', 'user-1');
+
+      expect(prisma.payslip.update).toHaveBeenCalled();
+      expect(prisma.payrollRun.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses once the run is CLOSED', async () => {
+      const { prisma, service } = withdrawHarness('CLOSED');
+
+      await expect(service.unpublishPayslip('tenant-1', 'run-9', 'emp-1', 'user-1')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(prisma.payslip.update).not.toHaveBeenCalled();
+    });
+
+    it('reports a payslip that is not published as not found', async () => {
+      const { service } = withdrawHarness('LOCKED', null);
+
+      await expect(service.unpublishPayslip('tenant-1', 'run-9', 'emp-1', 'user-1')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('payslip payment date', () => {
+    function dateHarness(count = 2) {
+      const prisma: any = {
+        payrollRun: { findFirst: jest.fn().mockResolvedValue({ id: 'run-9' }) },
+        payslip: { updateMany: jest.fn().mockResolvedValue({ count }) },
+      };
+      const service = new PayrollService(prisma as any, {} as any, {} as any, stubDenominators() as any, {} as any);
+      return { prisma, service };
+    }
+
+    it('fills in only published payslips of the run that have no date', async () => {
+      const { prisma, service } = dateHarness();
+
+      await expect(
+        service.setPayslipPaymentDate('tenant-1', 'run-9', 'user-1', { paymentDate: '2026-05-07' }),
+      ).resolves.toEqual({ updated: 2 });
+      expect(prisma.payslip.updateMany).toHaveBeenCalledWith({
+        where: { tenantId: 'tenant-1', payrollRunId: 'run-9', publishedAt: { not: null }, paymentDate: null },
+        data: { paymentDate: new Date('2026-05-07T00:00:00.000Z') },
+      });
+    });
+
+    it('sets or corrects the date for the employees named', async () => {
+      const { prisma, service } = dateHarness(1);
+
+      await service.setPayslipPaymentDate('tenant-1', 'run-9', 'user-1', { paymentDate: '2026-05-07', employeeIds: ['emp-1'] });
+
+      expect(prisma.payslip.updateMany.mock.calls[0][0].where).toEqual({
+        tenantId: 'tenant-1',
+        payrollRunId: 'run-9',
+        publishedAt: { not: null },
+        employeeId: { in: ['emp-1'] },
+      });
+    });
+
+    it('reports named employees without a published payslip as not found', async () => {
+      const { service } = dateHarness(0);
+
+      await expect(
+        service.setPayslipPaymentDate('tenant-1', 'run-9', 'user-1', { paymentDate: '2026-05-07', employeeIds: ['emp-x'] }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('rejects an impossible date', async () => {
+      const { service } = dateHarness();
+
+      await expect(
+        service.setPayslipPaymentDate('tenant-1', 'run-9', 'user-1', { paymentDate: '2026-13-01' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('payslip access', () => {
+    const storedSlip = {
+      id: 'slip-1',
+      tenantId: 'tenant-1',
+      employeeId: 'emp-1',
+      payrollRunId: 'run-9',
+      month: 4,
+      year: 2026,
+      grossPay: 20000,
+      totalDeductions: 200,
+      netPay: 19800,
+      lopDays: 0,
+      payableDays: 30,
+      paymentDate: new Date('2026-05-05T00:00:00.000Z'),
+      publishedAt: new Date('2026-05-05T06:00:00.000Z'),
+      components: [
+        { code: 'BASIC', name: 'Basic', type: 'EARNING', monthly: 20000 },
+        { code: 'PT', name: 'Professional Tax', type: 'DEDUCTION', monthly: 200 },
+        { code: 'PF_EMP_R', name: 'PF (Employer)', type: 'EMPLOYER_CONTRIBUTION', monthly: 1800 },
+      ],
+      details: {
+        version: 1,
+        company: { name: 'Acme Private Limited', address: null, cin: null, pan: null, tan: null, logoUrl: null, signatory: null },
+        employee: { name: 'Asha Rao', code: 'E1', designation: 'Accountant', department: 'Accounts' },
+        periodStart: '2026-04-01',
+        periodEnd: '2026-04-30',
+      },
+    };
+
+    function accessHarness(slip: Record<string, unknown> | null = storedSlip) {
+      const prisma: any = {
+        payslip: { findFirst: jest.fn().mockResolvedValue(slip) },
+        employee: { findMany: jest.fn().mockResolvedValue([]) },
+        tenant: { findUnique: jest.fn().mockResolvedValue({ name: 'Acme' }) },
+      };
+      const service = new PayrollService(prisma as any, {} as any, {} as any, stubDenominators() as any, {} as any);
+      return { prisma, service };
+    }
+
+    const employee = (employeeId = 'emp-1'): AuthUser =>
+      ({ userId: 'u-1', tenantId: 'tenant-1', email: 'e@x', name: null, isSuperAdmin: false, employeeId, roles: ['Employee'], scopes: ['payroll:read'] }) as AuthUser;
+
+    it('pins an employee to their own published payslips', async () => {
+      const { prisma, service } = accessHarness();
+
+      await service.getPayslip(employee('emp-1'), 'slip-1');
+
+      expect(prisma.payslip.findFirst).toHaveBeenCalledWith({
+        where: { id: 'slip-1', tenantId: 'tenant-1', employeeId: 'emp-1', publishedAt: { not: null } },
+      });
+    });
+
+    it("hides a colleague's payslip behind a 404", async () => {
+      const { service } = accessHarness(null);
+
+      await expect(service.getPayslip(employee('emp-2'), 'slip-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('lets a payroll administrator read any payslip in the tenant', async () => {
+      const { prisma, service } = accessHarness();
+      const admin = { ...employee('emp-admin'), roles: ['Payroll Admin'] } as AuthUser;
+
+      await service.getPayslip(admin, 'slip-1');
+
+      expect(prisma.payslip.findFirst).toHaveBeenCalledWith({ where: { id: 'slip-1', tenantId: 'tenant-1' } });
+    });
+
+    it('does not open every payslip to a Manager', async () => {
+      const { prisma, service } = accessHarness();
+      const manager = { ...employee('emp-m'), roles: ['Manager'] } as AuthUser;
+
+      await service.getPayslip(manager, 'slip-1');
+
+      expect(prisma.payslip.findFirst.mock.calls[0][0].where).toEqual(
+        expect.objectContaining({ employeeId: 'emp-m' }),
+      );
+    });
+
+    it('builds the document from the frozen details, leaving employer contributions out', async () => {
+      const { prisma, service } = accessHarness();
+
+      const slip = await service.getPayslip(employee('emp-1'), 'slip-1');
+
+      expect(prisma.employee.findMany).not.toHaveBeenCalled();
+      expect(slip.document).toEqual(
+        expect.objectContaining({
+          status: 'PUBLISHED',
+          periodLabel: 'April 2026',
+          paymentDate: '2026-05-05',
+          earnings: [{ code: 'BASIC', name: 'Basic', amount: 20000 }],
+          deductions: [{ code: 'PT', name: 'Professional Tax', amount: 200 }],
+          netPayInWords: 'Indian Rupee Nineteen Thousand Eight Hundred Only',
+        }),
+      );
+    });
+
+    it('refuses an employee a run payslip preview even though they hold payroll:read', async () => {
+      const prisma: any = { payrollRunEmployee: { findFirst: jest.fn() }, payslip: { findFirst: jest.fn() } };
+      const service = new PayrollService(prisma as any, {} as any, {} as any, stubDenominators() as any, {} as any);
+
+      await expect(service.runPayslipDocument(employee('emp-1'), 'run-9', 'emp-2')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(prisma.payrollRunEmployee.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('builds a DRAFT run payslip from current details for a payroll administrator', async () => {
+      const prisma: any = {
+        payrollRunEmployee: {
+          findFirst: jest.fn().mockResolvedValue({
+            components: storedSlip.components,
+            grossPay: 20000,
+            totalDeductions: 200,
+            netPay: 19800,
+            payableDays: 29,
+            lopDays: 1,
+            payrollRun: { id: 'run-9', month: 4, year: 2026 },
+          }),
+        },
+        payslip: { findFirst: jest.fn().mockResolvedValue(null) },
+        employee: {
+          findFirst: jest.fn().mockResolvedValue({ firstName: 'Asha', lastName: 'Rao', employeeCode: 'E1', designation: { name: 'Accountant' } }),
+        },
+        tenant: { findUnique: jest.fn().mockResolvedValue({ name: 'Acme' }) },
+      };
+      const service = new PayrollService(prisma as any, {} as any, {} as any, stubDenominators() as any, {} as any);
+      const admin = { ...employee('emp-admin'), roles: ['Payroll Admin'] } as AuthUser;
+
+      const document = await service.runPayslipDocument(admin, 'run-9', 'emp-1');
+
+      expect(prisma.payrollRunEmployee.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { payrollRunId: 'run-9', employeeId: 'emp-1', payrollRun: { tenantId: 'tenant-1' } } }),
+      );
+      expect(document).toEqual(
+        expect.objectContaining({ status: 'DRAFT', paidDays: 29, lopDays: 1, paymentDate: null }),
+      );
+      expect(document.employee).toEqual(expect.objectContaining({ code: 'E1', designation: 'Accountant' }));
+    });
+
+    it('renders a PDF for a payslip the caller may read', async () => {
+      const { service } = accessHarness();
+
+      const { pdf, fileName } = await service.payslipPdf(employee('emp-1'), 'slip-1');
+
+      expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+      expect(fileName).toBe('Payslip_E1_Apr_2026.pdf');
     });
   });
 

@@ -31,6 +31,14 @@ import { PayrollCalculatorService } from './payroll-calculator.service';
 import { PayrollPolicyService } from './payroll-policy.service';
 import { hashPolicySnapshot } from './payroll-policy-snapshot';
 import { ResolvedDenominator, SalaryDenominatorService } from './salary-denominator.service';
+import {
+  buildPayslipDetails,
+  buildPayslipDocument,
+  parsePayslipDetails,
+  PAYSLIP_EMPLOYEE_SELECT,
+  PayslipDocument,
+} from './payslip-document';
+import { payslipFileName, renderPayslipPdf } from './payslip-pdf';
 
 const POLICY_STALE_MESSAGE = 'Payroll policy changed since this run was processed. Reprocess to apply.';
 
@@ -70,6 +78,21 @@ const EXPENSE_ALL_CLAIMS_ROLES = [
 
 /** Payroll scopes that only an administrative grant produces - `payroll:read` is not one. */
 const EXPENSE_ALL_CLAIMS_SCOPES = ['payroll:write', 'payroll:approve', 'payroll:export'];
+
+/**
+ * Roles that may read any employee's payslip: those that can already open a payroll run and
+ * its per-employee pay. Narrower than the expense list - a Manager's payroll grant covers
+ * direct reports only, so a Manager sees only their own payslip.
+ */
+const PAYSLIP_ALL_ROLES = [
+  'Super Admin',
+  'Tenant Owner',
+  'Payroll Admin',
+  'HR Admin',
+  'Finance Admin',
+  'Auditor',
+  'Read-only Leadership User',
+];
 
 /**
  * Expense decisions that may be taken from a given status. A claim that is already
@@ -436,9 +459,14 @@ export class PayrollService {
           },
           orderBy: { netPay: 'desc' },
         },
+        payslips: { select: { employeeId: true, publishedAt: true, paymentDate: true } },
       },
     });
     if (!run) throw new NotFoundException('Payroll run not found');
+    const { payslips, ...runFields } = run;
+    const publishedByEmployee = new Map(
+      (payslips ?? []).filter((slip) => slip.publishedAt).map((slip) => [slip.employeeId, slip]),
+    );
     const totalNet = run.entries.reduce((s, e) => s + e.netPay, 0);
     const totalGross = run.entries.reduce((s, e) => s + e.grossPay, 0);
     const totalDeductions = run.entries.reduce((s, e) => s + e.totalDeductions, 0);
@@ -447,10 +475,13 @@ export class PayrollService {
       errors: this.jsonStringArray(entry.errors),
       warnings: this.jsonStringArray(entry.warnings),
       explanation: this.explainPayrollEntry(entry),
+      payslipPublishedAt: publishedByEmployee.get(entry.employeeId)?.publishedAt ?? null,
+      payslipPaymentDate: publishedByEmployee.get(entry.employeeId)?.paymentDate ?? null,
     }));
     return {
-      ...run,
+      ...runFields,
       entries,
+      publishedPayslips: entries.filter((entry) => entry.payslipPublishedAt).length,
       policyStale: await this.isPolicyStale(tenantId, run),
       policySnapshotAvailable: this.hasPolicySnapshot(run),
       totals: {
@@ -1217,50 +1248,208 @@ export class PayrollService {
     return updated;
   }
 
-  async publishRun(tenantId: string, id: string, userId?: string) {
-    const run = await this.getRun(tenantId, id);
+  /** Publishes every payslip in a LOCKED run that is not published yet. */
+  async publishRun(tenantId: string, id: string, userId?: string, options: { paymentDate?: string } = {}) {
+    return this.publishPayslips(tenantId, id, userId, { paymentDate: options.paymentDate });
+  }
+
+  /**
+   * Publishes the payslips of some or all employees in a LOCKED run.
+   *
+   * Each published payslip freezes the employee and company details it prints (see
+   * payslip-document.ts). Employees already published from this run are skipped, so the
+   * call is safe to repeat. The run moves to PUBLISHED once every entry has a published
+   * payslip - including on a call that publishes nothing new, which is how a run left
+   * LOCKED by two overlapping partial publishes is finished. Expense claims reimbursed
+   * through the run are marked PAID only for the employees published in this call.
+   */
+  async publishPayslips(
+    tenantId: string,
+    runId: string,
+    userId: string | undefined,
+    options: { employeeIds?: string[]; paymentDate?: string } = {},
+  ) {
+    const run = await this.getRun(tenantId, runId);
     if (run.status !== 'LOCKED') {
       throw new BadRequestException('Run must be LOCKED before publishing');
     }
-    for (const entry of run.entries) {
-      await this.prisma.payslip.upsert({
-        where: {
-          employeeId_month_year: { employeeId: entry.employeeId, month: run.month, year: run.year },
-        },
-        create: {
-          tenantId,
-          employeeId: entry.employeeId,
-          payrollRunId: run.id,
-          month: run.month,
-          year: run.year,
-          grossPay: entry.grossPay,
-          totalDeductions: entry.totalDeductions,
-          netPay: entry.netPay,
-          components: entry.components as Prisma.InputJsonValue,
-          publishedAt: new Date(),
-        },
-        update: {
-          payrollRunId: run.id,
-          grossPay: entry.grossPay,
-          totalDeductions: entry.totalDeductions,
-          netPay: entry.netPay,
-          components: entry.components as Prisma.InputJsonValue,
-          publishedAt: new Date(),
-        },
-      });
+    let targets = run.entries;
+    if (options.employeeIds) {
+      const wanted = new Set(options.employeeIds);
+      if (!wanted.size) throw new BadRequestException('Choose at least one employee to publish');
+      targets = run.entries.filter((entry) => wanted.has(entry.employeeId));
+      const found = new Set(targets.map((entry) => entry.employeeId));
+      const missing = [...wanted].filter((employeeId) => !found.has(employeeId));
+      if (missing.length) {
+        throw new BadRequestException(`Not in this payroll run: ${missing.join(', ')}`);
+      }
     }
-    await this.prisma.payrollRun.update({
-      where: { id },
-      data: { status: 'PUBLISHED', publishedAt: new Date() },
+
+    const allEmployeeIds = run.entries.map((entry) => entry.employeeId);
+    const existing = await this.prisma.payslip.findMany({
+      where: { tenantId, employeeId: { in: targets.map((entry) => entry.employeeId) }, month: run.month, year: run.year },
+      select: { employeeId: true, payrollRunId: true, publishedAt: true },
     });
-    await this.prisma.expenseClaim.updateMany({
-      where: { tenantId, reimbursedInPayrollRunId: run.id, status: 'APPROVED', reimbursementMethod: 'PAYROLL' },
-      data: { status: 'PAID', decidedAt: new Date() },
+    const alreadyPublished = new Set(
+      existing.filter((slip) => slip.payrollRunId === run.id && slip.publishedAt).map((slip) => slip.employeeId),
+    );
+    const toPublish = targets.filter((entry) => !alreadyPublished.has(entry.employeeId));
+
+    const [employees, tenant] = await Promise.all([
+      toPublish.length
+        ? this.prisma.employee.findMany({
+            where: { tenantId, id: { in: toPublish.map((entry) => entry.employeeId) } },
+            select: { id: true, ...PAYSLIP_EMPLOYEE_SELECT },
+          })
+        : Promise.resolve([]),
+      toPublish.length
+        ? this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, legalName: true, logoUrl: true } })
+        : Promise.resolve(null),
+    ]);
+    const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
+    const paymentDate = this.payslipPaymentDate(options.paymentDate);
+    const publishedAt = new Date();
+    const publishedIds = toPublish.map((entry) => entry.employeeId);
+
+    const runPublished = await this.prisma.$transaction(async (tx) => {
+      for (const entry of toPublish) {
+        const employee = employeeById.get(entry.employeeId);
+        if (!employee) throw new NotFoundException(`Employee ${entry.employeeId} not found`);
+        const values = {
+          payrollRunId: run.id,
+          grossPay: entry.grossPay,
+          totalDeductions: entry.totalDeductions,
+          netPay: entry.netPay,
+          components: entry.components as Prisma.InputJsonValue,
+          lopDays: entry.lopDays,
+          payableDays: entry.payableDays,
+          paymentDate,
+          details: buildPayslipDetails(employee, tenant, run.month, run.year) as unknown as Prisma.InputJsonValue,
+          publishedAt,
+        };
+        await tx.payslip.upsert({
+          where: {
+            employeeId_month_year: { employeeId: entry.employeeId, month: run.month, year: run.year },
+          },
+          create: { tenantId, employeeId: entry.employeeId, month: run.month, year: run.year, ...values },
+          update: values,
+        });
+      }
+      if (publishedIds.length) {
+        await tx.expenseClaim.updateMany({
+          where: {
+            tenantId,
+            reimbursedInPayrollRunId: run.id,
+            employeeId: { in: publishedIds },
+            status: 'APPROVED',
+            reimbursementMethod: 'PAYROLL',
+          },
+          data: { status: 'PAID', decidedAt: publishedAt },
+        });
+      }
+      const publishedCount = await tx.payslip.count({
+        where: { tenantId, payrollRunId: run.id, employeeId: { in: allEmployeeIds }, publishedAt: { not: null } },
+      });
+      if (publishedCount < allEmployeeIds.length) return false;
+      // Conditional on LOCKED so a concurrent close or unlock is never overwritten.
+      const moved = await tx.payrollRun.updateMany({
+        where: { id: run.id, tenantId, status: 'LOCKED' },
+        data: { status: 'PUBLISHED', publishedAt },
+      });
+      return moved.count > 0;
     });
-    await this.audit(tenantId, userId, 'PAYROLL_PAYSLIPS_PUBLISHED', 'PayrollRun', id, undefined, {
-      published: run.entries.length,
+
+    await this.audit(tenantId, userId, 'PAYROLL_PAYSLIPS_PUBLISHED', 'PayrollRun', runId, undefined, {
+      published: publishedIds.length,
+      employeeIds: publishedIds,
+      paymentDate: paymentDate?.toISOString().slice(0, 10) ?? null,
+      runPublished,
     });
-    return { published: run.entries.length };
+    return {
+      published: publishedIds.length,
+      alreadyPublished: targets.length - toPublish.length,
+      total: run.entries.length,
+      runStatus: runPublished ? 'PUBLISHED' : 'LOCKED',
+    };
+  }
+
+  /**
+   * Withdraws one employee's published payslip from a run that is not closed yet, for a
+   * payslip published by mistake. The employee stops seeing it; the run, if it was
+   * PUBLISHED, returns to LOCKED until the payslip is published again. Expense claims
+   * already marked PAID are left alone: the reimbursement may already have been paid out,
+   * and publishing again only touches claims still APPROVED, so nothing is paid twice.
+   */
+  async unpublishPayslip(tenantId: string, runId: string, employeeId: string, userId?: string) {
+    const run = await this.prisma.payrollRun.findFirst({ where: { id: runId, tenantId } });
+    if (!run) throw new NotFoundException('Payroll run not found');
+    if (run.status !== 'LOCKED' && run.status !== 'PUBLISHED') {
+      throw new BadRequestException('Payslips can only be withdrawn from a LOCKED or PUBLISHED run');
+    }
+    const slip = await this.prisma.payslip.findFirst({
+      where: { tenantId, payrollRunId: runId, employeeId, publishedAt: { not: null } },
+    });
+    if (!slip) throw new NotFoundException('No published payslip for this employee in this run');
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.payslip.update({ where: { id: slip.id }, data: { publishedAt: null } });
+      if (run.status === 'PUBLISHED') {
+        await tx.payrollRun.updateMany({
+          where: { id: runId, tenantId, status: 'PUBLISHED' },
+          data: { status: 'LOCKED', publishedAt: null },
+        });
+      }
+    });
+    await this.audit(tenantId, userId, 'PAYROLL_PAYSLIP_WITHDRAWN', 'Payslip', slip.id, { publishedAt: slip.publishedAt }, {
+      publishedAt: null,
+      payrollRunId: runId,
+      employeeId,
+    });
+    return { withdrawn: true, runStatus: 'LOCKED' as const };
+  }
+
+  /**
+   * Sets the salary payment date printed on published payslips of a run: for the employees
+   * named, or else for every published payslip in the run that has none yet. Allowed in any
+   * state once payslips exist, closed runs included - salary is often paid after publishing.
+   */
+  async setPayslipPaymentDate(
+    tenantId: string,
+    runId: string,
+    userId: string | undefined,
+    input: { paymentDate: string; employeeIds?: string[] },
+  ) {
+    const run = await this.prisma.payrollRun.findFirst({ where: { id: runId, tenantId }, select: { id: true } });
+    if (!run) throw new NotFoundException('Payroll run not found');
+    const paymentDate = this.payslipPaymentDate(input.paymentDate) as Date;
+    const where: Prisma.PayslipWhereInput = {
+      tenantId,
+      payrollRunId: runId,
+      publishedAt: { not: null },
+      ...(input.employeeIds?.length ? { employeeId: { in: input.employeeIds } } : { paymentDate: null }),
+    };
+    const { count } = await this.prisma.payslip.updateMany({ where, data: { paymentDate } });
+    if (input.employeeIds?.length && count === 0) {
+      throw new NotFoundException('No published payslip for these employees in this run');
+    }
+    await this.audit(tenantId, userId, 'PAYROLL_PAYSLIP_PAYMENT_DATE_SET', 'PayrollRun', runId, undefined, {
+      paymentDate: input.paymentDate,
+      employeeIds: input.employeeIds ?? null,
+      updated: count,
+    });
+    return { updated: count };
+  }
+
+  /** `YYYY-MM-DD` as a DATE column value, or null when none was given. */
+  private payslipPaymentDate(value?: string): Date | null {
+    if (value === undefined || value === null || value === '') return null;
+    const day = value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new BadRequestException('paymentDate must be YYYY-MM-DD');
+    const date = new Date(`${day}T00:00:00.000Z`);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day) {
+      throw new BadRequestException('paymentDate must be a real calendar date');
+    }
+    return date;
   }
 
   async closeRun(tenantId: string, id: string, userId: string) {
@@ -1276,34 +1465,162 @@ export class PayrollService {
   }
 
   // ── Payslips ──────────────────────────────────────────────────────────────
+  /**
+   * Whether the caller may read any employee's payslip. Like expenses, the role name is the
+   * discriminator: the Employee grant derives the same `payroll:read` scope as tenant-wide
+   * roles, so that scope alone cannot be it. Managers are left out on purpose - their payroll
+   * grant covers direct reports only, and a payslip is not shared with a manager by default.
+   */
+  private canReadAllPayslips(user: AuthUser): boolean {
+    if (user.isSuperAdmin) return true;
+    if (user.authType === 'apiKey') return true;
+    if ((user.roles ?? []).some((role) => PAYSLIP_ALL_ROLES.includes(role))) return true;
+    return (user.scopes ?? []).some((scope) => EXPENSE_ALL_CLAIMS_SCOPES.includes(scope));
+  }
+
+  /** Published payslips of the caller, newest first, each with its printable document. */
   async myPayslips(user: AuthUser) {
     if (!user.employeeId) throw new ForbiddenException('No employee profile linked');
-    return this.prisma.payslip.findMany({
-      where: { employeeId: user.employeeId, publishedAt: { not: null } },
+    const slips = await this.prisma.payslip.findMany({
+      where: { tenantId: user.tenantId, employeeId: user.employeeId, publishedAt: { not: null } },
       orderBy: [{ year: 'desc' }, { month: 'desc' }],
       take: 24,
     });
+    return this.withPayslipDocuments(user.tenantId, slips);
   }
 
-  async getPayslip(tenantId: string, id: string) {
-    const slip = await this.prisma.payslip.findFirst({
-      where: { id, tenantId },
-      include: {
-        employee: {
-          select: {
-            firstName: true,
-            lastName: true,
-            employeeCode: true,
-            pan: true,
-            uan: true,
-            department: { select: { name: true } },
-            designation: { select: { name: true } },
-          },
-        },
-      },
-    });
+  /**
+   * One payslip with its printable document. Payroll administrators may read any payslip
+   * in the tenant, published or not; everyone else only their own published payslips. A
+   * payslip the caller may not read is reported as not found, so ids cannot be probed.
+   */
+  async getPayslip(user: AuthUser, id: string) {
+    const where: Prisma.PayslipWhereInput = this.canReadAllPayslips(user)
+      ? { id, tenantId: user.tenantId }
+      : { id, tenantId: user.tenantId, employeeId: user.employeeId ?? '__none__', publishedAt: { not: null } };
+    const slip = await this.prisma.payslip.findFirst({ where });
     if (!slip) throw new NotFoundException('Payslip not found');
-    return slip;
+    const [withDocument] = await this.withPayslipDocuments(user.tenantId, [slip]);
+    return withDocument;
+  }
+
+  async payslipPdf(user: AuthUser, id: string) {
+    const slip = await this.getPayslip(user, id);
+    return { pdf: await renderPayslipPdf(slip.document), fileName: payslipFileName(slip.document) };
+  }
+
+  /**
+   * The payslip document for one employee of a run, for payroll administrators. Shows the
+   * published payslip once it is published; before that, a DRAFT built from current
+   * employee and company details, so it can be checked before anyone receives it.
+   *
+   * Checked here rather than left to the route guard: `RolesGuard` admits a caller holding
+   * either the roles or `payroll:read`, and every employee holds `payroll:read`.
+   */
+  async runPayslipDocument(user: AuthUser, runId: string, employeeId: string): Promise<PayslipDocument> {
+    if (!this.canReadAllPayslips(user)) {
+      throw new ForbiddenException('Only payroll administrators can preview payslips in a run');
+    }
+    const tenantId = user.tenantId;
+    const entry = await this.prisma.payrollRunEmployee.findFirst({
+      where: { payrollRunId: runId, employeeId, payrollRun: { tenantId } },
+      include: { payrollRun: { select: { id: true, month: true, year: true } } },
+    });
+    if (!entry) throw new NotFoundException('Employee is not in this payroll run');
+    const published = await this.prisma.payslip.findFirst({
+      where: { tenantId, payrollRunId: runId, employeeId, publishedAt: { not: null } },
+    });
+    if (published) {
+      const [withDocument] = await this.withPayslipDocuments(tenantId, [published]);
+      return withDocument.document;
+    }
+    const { month, year } = entry.payrollRun;
+    const details = await this.currentPayslipDetails(tenantId, employeeId, month, year);
+    return buildPayslipDocument({
+      status: 'DRAFT',
+      month,
+      year,
+      details,
+      components: entry.components,
+      grossPay: entry.grossPay,
+      totalDeductions: entry.totalDeductions,
+      netPay: entry.netPay,
+      paidDays: entry.payableDays,
+      lopDays: entry.lopDays,
+      paymentDate: null,
+    });
+  }
+
+  async runPayslipPdf(user: AuthUser, runId: string, employeeId: string) {
+    const document = await this.runPayslipDocument(user, runId, employeeId);
+    return { pdf: await renderPayslipPdf(document), fileName: payslipFileName(document) };
+  }
+
+  private async currentPayslipDetails(tenantId: string, employeeId: string, month: number, year: number) {
+    const [employee, tenant] = await Promise.all([
+      this.prisma.employee.findFirst({ where: { id: employeeId, tenantId }, select: PAYSLIP_EMPLOYEE_SELECT }),
+      this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, legalName: true, logoUrl: true } }),
+    ]);
+    if (!employee) throw new NotFoundException('Employee not found');
+    return buildPayslipDetails(employee, tenant, month, year);
+  }
+
+  /**
+   * Attaches the printable document to each payslip. Payslips published before details were
+   * frozen on the row fall back to current employee and company details.
+   */
+  private async withPayslipDocuments<
+    T extends {
+      employeeId: string;
+      month: number;
+      year: number;
+      components: Prisma.JsonValue;
+      grossPay: number;
+      totalDeductions: number;
+      netPay: number;
+      lopDays: number | null;
+      payableDays: number | null;
+      paymentDate: Date | null;
+      publishedAt: Date | null;
+      details: Prisma.JsonValue;
+    },
+  >(tenantId: string, slips: T[]): Promise<Array<T & { document: PayslipDocument }>> {
+    const legacy = slips.filter((slip) => !parsePayslipDetails(slip.details));
+    const legacyIds = [...new Set(legacy.map((slip) => slip.employeeId))];
+    const [employees, tenant] = legacyIds.length
+      ? await Promise.all([
+          this.prisma.employee.findMany({
+            where: { tenantId, id: { in: legacyIds } },
+            select: { id: true, ...PAYSLIP_EMPLOYEE_SELECT },
+          }),
+          this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, legalName: true, logoUrl: true } }),
+        ])
+      : [[], null];
+    const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
+
+    return slips.map((slip) => {
+      let details = parsePayslipDetails(slip.details);
+      if (!details) {
+        const employee = employeeById.get(slip.employeeId);
+        details = employee
+          ? buildPayslipDetails(employee, tenant, slip.month, slip.year)
+          : buildPayslipDetails({ firstName: 'Employee', lastName: '', employeeCode: '' }, tenant, slip.month, slip.year);
+      }
+      const document = buildPayslipDocument({
+        status: slip.publishedAt ? 'PUBLISHED' : 'DRAFT',
+        month: slip.month,
+        year: slip.year,
+        details,
+        components: slip.components,
+        grossPay: slip.grossPay,
+        totalDeductions: slip.totalDeductions,
+        netPay: slip.netPay,
+        paidDays: slip.payableDays,
+        lopDays: slip.lopDays,
+        paymentDate: slip.paymentDate,
+      });
+      return { ...slip, document };
+    });
   }
 
   // ── Stats ─────────────────────────────────────────────────────────────────
