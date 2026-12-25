@@ -1248,7 +1248,10 @@ export class PayrollService {
     return updated;
   }
 
-  /** Publishes every payslip in a LOCKED run that is not published yet. */
+  /**
+   * Publishes every payslip in a LOCKED run that is not published yet, stamped with the
+   * run's payment date unless another is given.
+   */
   async publishRun(tenantId: string, id: string, userId?: string, options: { paymentDate?: string } = {}) {
     return this.publishPayslips(tenantId, id, userId, { paymentDate: options.paymentDate });
   }
@@ -1261,7 +1264,8 @@ export class PayrollService {
    * call is safe to repeat. The run moves to PUBLISHED once every entry has a published
    * payslip - including on a call that publishes nothing new, which is how a run left
    * LOCKED by two overlapping partial publishes is finished. Expense claims reimbursed
-   * through the run are marked PAID only for the employees published in this call.
+   * through the run are marked PAID only for the employees published in this call. The
+   * payment date printed is the one given, else the run's (see `setRunPaymentDate`).
    */
   async publishPayslips(
     tenantId: string,
@@ -1307,7 +1311,7 @@ export class PayrollService {
         : Promise.resolve(null),
     ]);
     const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
-    const paymentDate = this.payslipPaymentDate(options.paymentDate);
+    const paymentDate = this.payslipPaymentDate(options.paymentDate) ?? run.paymentDate ?? null;
     const publishedAt = new Date();
     const publishedIds = toPublish.map((entry) => entry.employeeId);
 
@@ -1440,6 +1444,41 @@ export class PayrollService {
     return { updated: count };
   }
 
+  /**
+   * Sets the salary payment date of a run, or clears it with null. Allowed in any state, so
+   * it can be set before publishing: payslips published afterwards print it. Setting a date
+   * also fills it in on payslips already published from the run without one; payslips that
+   * have a date keep it, and clearing the run's date leaves published payslips untouched.
+   */
+  async setRunPaymentDate(tenantId: string, runId: string, userId: string | undefined, value: string | null) {
+    const run = await this.prisma.payrollRun.findFirst({
+      where: { id: runId, tenantId },
+      select: { id: true, paymentDate: true },
+    });
+    if (!run) throw new NotFoundException('Payroll run not found');
+    const paymentDate = this.payslipPaymentDate(value ?? undefined);
+    const filled = await this.prisma.$transaction(async (tx) => {
+      await tx.payrollRun.update({ where: { id: runId }, data: { paymentDate } });
+      if (!paymentDate) return 0;
+      const { count } = await tx.payslip.updateMany({
+        where: { tenantId, payrollRunId: runId, publishedAt: { not: null }, paymentDate: null },
+        data: { paymentDate },
+      });
+      return count;
+    });
+    const day = paymentDate?.toISOString().slice(0, 10) ?? null;
+    await this.audit(
+      tenantId,
+      userId,
+      'PAYROLL_RUN_PAYMENT_DATE_SET',
+      'PayrollRun',
+      runId,
+      { paymentDate: run.paymentDate?.toISOString().slice(0, 10) ?? null },
+      { paymentDate: day, payslipsFilled: filled },
+    );
+    return { paymentDate: day, payslipsFilled: filled };
+  }
+
   /** `YYYY-MM-DD` as a DATE column value, or null when none was given. */
   private payslipPaymentDate(value?: string): Date | null {
     if (value === undefined || value === null || value === '') return null;
@@ -1524,7 +1563,7 @@ export class PayrollService {
     const tenantId = user.tenantId;
     const entry = await this.prisma.payrollRunEmployee.findFirst({
       where: { payrollRunId: runId, employeeId, payrollRun: { tenantId } },
-      include: { payrollRun: { select: { id: true, month: true, year: true } } },
+      include: { payrollRun: { select: { id: true, month: true, year: true, paymentDate: true } } },
     });
     if (!entry) throw new NotFoundException('Employee is not in this payroll run');
     const published = await this.prisma.payslip.findFirst({
@@ -1534,7 +1573,7 @@ export class PayrollService {
       const [withDocument] = await this.withPayslipDocuments(tenantId, [published]);
       return withDocument.document;
     }
-    const { month, year } = entry.payrollRun;
+    const { month, year, paymentDate } = entry.payrollRun;
     const details = await this.currentPayslipDetails(tenantId, employeeId, month, year);
     return buildPayslipDocument({
       status: 'DRAFT',
@@ -1547,7 +1586,7 @@ export class PayrollService {
       netPay: entry.netPay,
       paidDays: entry.payableDays,
       lopDays: entry.lopDays,
-      paymentDate: null,
+      paymentDate,
     });
   }
 

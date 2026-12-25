@@ -316,8 +316,21 @@ export class UpdatePayrollInputDto {
   taxable?: boolean;
 }
 
+export class SetRunPaymentDateDto {
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Salary payment date of the run (YYYY-MM-DD); null clears it',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'paymentDate must be YYYY-MM-DD' })
+  paymentDate?: string | null;
+}
+
 export class PublishRunDto {
-  @ApiPropertyOptional({ description: 'Salary payment date printed on the payslips (YYYY-MM-DD). Can be added later.' })
+  @ApiPropertyOptional({
+    description: "Salary payment date printed on the payslips (YYYY-MM-DD). Defaults to the run's payment date.",
+  })
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'paymentDate must be YYYY-MM-DD' })
   paymentDate?: string;

@@ -20,6 +20,7 @@ import {
   PublishPayslipsDto,
   PublishRunDto,
   SetPayslipPaymentDateDto,
+  SetRunPaymentDateDto,
   RespondExpenseClarificationDto,
   UpdatePayrollInputDto,
   UpsertSalaryStructureDto,
@@ -307,6 +308,14 @@ export class PayrollController {
       employeeIds: dto.employeeIds,
       paymentDate: dto.paymentDate,
     });
+  }
+
+  @Post('runs/:id/payment-date')
+  @Roles(...PAYROLL_ROLES)
+  @Scopes('payroll:write')
+  @ApiOperation({ summary: 'Set or clear the salary payment date of a run, before or after publishing' })
+  setRunPaymentDate(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: SetRunPaymentDateDto) {
+    return this.payroll.setRunPaymentDate(user.tenantId, id, user.userId, dto.paymentDate ?? null);
   }
 
   @Post('runs/:id/payslips/payment-date')
