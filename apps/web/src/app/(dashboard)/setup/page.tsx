@@ -120,6 +120,8 @@ type LegalEntity = {
   pan?: string | null;
   tan?: string | null;
   gstin?: string | null;
+  cin?: string | null;
+  payslipSignatory?: string | null;
   pfRegistrationNumber?: string | null;
   esiRegistrationNumber?: string | null;
   ptRegistrationNumber?: string | null;
@@ -159,6 +161,8 @@ type CompanySetupForm = {
   pan: string;
   tan: string;
   gstin: string;
+  cin: string;
+  payslipSignatory: string;
   pfRegistrationNumber: string;
   esiRegistrationNumber: string;
   ptRegistrationNumber: string;
@@ -242,6 +246,8 @@ const emptyCompanySetupForm: CompanySetupForm = {
   pan: '',
   tan: '',
   gstin: '',
+  cin: '',
+  payslipSignatory: '',
   pfRegistrationNumber: '',
   esiRegistrationNumber: '',
   ptRegistrationNumber: '',
@@ -352,6 +358,7 @@ function departmentNames(text: string) {
 const panPattern = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const tanPattern = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
 const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/;
+const cinPattern = /^[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$/;
 const registrationPattern = /^[A-Z0-9/.-]+$/;
 const employeeCodePattern = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const ifscPattern = /^[A-Z]{4}0[A-Z0-9]{6}$/;
@@ -385,6 +392,8 @@ function validateCompanySetup(form: CompanySetupForm): CompanySetupErrors {
   optionalPattern('pan', 'PAN', panPattern, 'must have the format ABCDE1234F');
   optionalPattern('tan', 'TAN', tanPattern, 'must have the format ABCD12345E');
   optionalPattern('gstin', 'GSTIN', gstinPattern, 'must be a valid 15-character GSTIN');
+  optionalPattern('cin', 'CIN', cinPattern, 'must be a valid 21-character CIN');
+  optionalMax('payslipSignatory', 'Payslip signatory', 120);
   optionalPattern('pfRegistrationNumber', 'PF registration number', registrationPattern, 'contains invalid characters');
   optionalPattern('esiRegistrationNumber', 'ESI registration number', /^\d{17}$/, 'must contain 17 digits');
   optionalPattern('ptRegistrationNumber', 'PT registration number', registrationPattern, 'contains invalid characters');
@@ -401,7 +410,8 @@ function validateCompanySetup(form: CompanySetupForm): CompanySetupErrors {
 const companyFieldLabels: Record<keyof CompanySetupForm, string> = {
   companyName: 'Company name', legalName: 'Legal name', industry: 'Industry', companySize: 'Company size',
   country: 'Country code', currency: 'Currency', timezone: 'Timezone', legalEntityName: 'Legal entity name',
-  pan: 'PAN', tan: 'TAN', gstin: 'GSTIN', pfRegistrationNumber: 'PF registration number',
+  pan: 'PAN', tan: 'TAN', gstin: 'GSTIN', cin: 'CIN', payslipSignatory: 'Payslip signatory',
+  pfRegistrationNumber: 'PF registration number',
   esiRegistrationNumber: 'ESI registration number', ptRegistrationNumber: 'PT registration number',
   address: 'Address', city: 'City', state: 'State', pincode: 'Pincode', locationName: 'Location name',
   departmentsText: 'Departments',
@@ -678,6 +688,8 @@ export default function SetupPage() {
       pan: legalEntity?.pan ?? '',
       tan: legalEntity?.tan ?? '',
       gstin: legalEntity?.gstin ?? '',
+      cin: legalEntity?.cin ?? '',
+      payslipSignatory: legalEntity?.payslipSignatory ?? '',
       pfRegistrationNumber: legalEntity?.pfRegistrationNumber ?? '',
       esiRegistrationNumber: legalEntity?.esiRegistrationNumber ?? '',
       ptRegistrationNumber: legalEntity?.ptRegistrationNumber ?? '',
@@ -733,6 +745,8 @@ export default function SetupPage() {
         pan: companyForm.pan.trim() || undefined,
         tan: companyForm.tan.trim() || undefined,
         gstin: companyForm.gstin.trim() || undefined,
+        cin: companyForm.cin.trim() || undefined,
+        payslipSignatory: companyForm.payslipSignatory.trim() || undefined,
         pfRegistrationNumber: companyForm.pfRegistrationNumber.trim() || undefined,
         esiRegistrationNumber: companyForm.esiRegistrationNumber.trim() || undefined,
         ptRegistrationNumber: companyForm.ptRegistrationNumber.trim() || undefined,
@@ -1023,6 +1037,8 @@ export default function SetupPage() {
                         <Input placeholder="PAN" value={companyForm.pan} onChange={(e) => updateCompanyForm({ pan: e.target.value.toUpperCase() })} />
                         <Input placeholder="TAN" value={companyForm.tan} onChange={(e) => updateCompanyForm({ tan: e.target.value.toUpperCase() })} />
                         <Input placeholder="GSTIN" value={companyForm.gstin} onChange={(e) => updateCompanyForm({ gstin: e.target.value.toUpperCase() })} />
+                        <Input placeholder="CIN (printed on payslips)" value={companyForm.cin} onChange={(e) => updateCompanyForm({ cin: e.target.value.toUpperCase() })} />
+                        <Input placeholder="Payslip signatory name" value={companyForm.payslipSignatory} onChange={(e) => updateCompanyForm({ payslipSignatory: e.target.value })} />
                         <Input placeholder="PF registration number" value={companyForm.pfRegistrationNumber} onChange={(e) => updateCompanyForm({ pfRegistrationNumber: e.target.value.toUpperCase() })} />
                         <Input placeholder="ESI registration number" value={companyForm.esiRegistrationNumber} onChange={(e) => updateCompanyForm({ esiRegistrationNumber: e.target.value.toUpperCase() })} />
                         <Input placeholder="PT registration number" value={companyForm.ptRegistrationNumber} onChange={(e) => updateCompanyForm({ ptRegistrationNumber: e.target.value.toUpperCase() })} />
