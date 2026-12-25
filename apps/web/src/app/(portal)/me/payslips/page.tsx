@@ -5,7 +5,8 @@ import { ChevronDown, ChevronUp, ReceiptText } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import { formatINR } from '@/lib/utils';
-import { PayrollPayslipView, type PayslipComponent } from '@/components/forms/payroll-payslip-view';
+import { PayrollPayslipView } from '@/components/forms/payroll-payslip-view';
+import type { PayslipDocument } from '@/lib/payslip';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -32,7 +33,7 @@ interface PayslipRow {
   grossPay: number;
   totalDeductions: number;
   netPay: number;
-  components: PayslipComponent[];
+  document: PayslipDocument;
 }
 
 export default function MyPayslipsPage() {
@@ -78,14 +79,7 @@ export default function MyPayslipsPage() {
                 </button>
                 {open && (
                   <div className="mt-4 border-t border-line pt-4">
-                    <PayrollPayslipView
-                      meta={`${MONTHS[p.month - 1]} ${p.year}`}
-                      grossPay={p.grossPay}
-                      totalDeductions={p.totalDeductions}
-                      netPay={p.netPay}
-                      components={p.components ?? []}
-                      showPrint
-                    />
+                    <PayrollPayslipView document={p.document} pdfPath={`/payroll/payslips/${p.id}/pdf`} />
                   </div>
                 )}
               </Card>
