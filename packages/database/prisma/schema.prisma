@@ -386,9 +386,11 @@ model LegalEntity {
   cin                   String?
   // Name printed above "Authorised Signatory" on payslips; omitted when null.
   payslipSignatory      String?
+  // Registered address printed on payslips: address, city, state and pincode.
   address               String?
   city                  String?
   state                 String?
+  pincode               String?
   country               String   @default("IN")
   payrollSettings       Json?
   bankDetails           Json?

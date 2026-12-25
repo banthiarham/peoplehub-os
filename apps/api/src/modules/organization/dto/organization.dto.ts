@@ -196,6 +196,12 @@ export class CreateLegalEntityDto {
   @MaxLength(100)
   state?: string;
 
+  @ApiPropertyOptional({ description: 'Six-digit PIN code of the registered address' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'pincode must contain 6 digits' })
+  pincode?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
