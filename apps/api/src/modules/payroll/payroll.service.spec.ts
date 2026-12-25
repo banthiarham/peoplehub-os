@@ -2549,18 +2549,11 @@ describe('PayrollService', () => {
               exitDate: null,
               department: { name: 'Accounts' },
               designation: { name: 'Accountant' },
-              legalEntity: { id: 'le-primary', name: 'Acme', legalName: 'Acme Private Limited', cin: 'U62099RJ2024PTC000001', gstin: '08AAACA1234F1Z5', pan: 'AAACA1234F', address: null, city: null, state: 'Rajasthan', payslipSignatory: 'A. Signer' },
+              legalEntity: { id: 'le-primary', name: 'Acme', legalName: 'Acme Private Limited', cin: 'U62099RJ2024PTC000001', gstin: '08AAACA1234F1Z5', pan: 'AAACA1234F', address: 'D-825, Sector 5, Malviya Nagar', city: 'Jaipur', state: 'Rajasthan', pincode: '302017', payslipSignatory: 'A. Signer' },
             })),
           ),
         },
         tenant: { findUnique: jest.fn().mockResolvedValue({ name: 'Acme', legalName: null, logoUrl: null }) },
-        legalEntity: { findFirst: jest.fn().mockResolvedValue({ id: 'le-primary', address: null, city: null, state: 'Rajasthan' }) },
-        location: {
-          findMany: jest.fn().mockResolvedValue([
-            { address: null, city: 'Ajmer', state: 'Rajasthan', pincode: null },
-            { address: 'D-825, Sector 5, Malviya Nagar', city: 'Jaipur', state: 'Rajasthan', pincode: '302017' },
-          ]),
-        },
         payrollRun: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
         expenseClaim: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       };
@@ -2817,8 +2810,8 @@ describe('PayrollService', () => {
           periodEnd: '2026-04-30',
           company: expect.objectContaining({
             name: 'Acme Private Limited',
-            // The entity records only a state, so the complete Setup address is printed.
             address: 'D-825, Sector 5, Malviya Nagar, Jaipur, Rajasthan 302017',
+            addressComplete: true,
             registration: { label: 'CIN', number: 'U62099RJ2024PTC000001' },
             signatory: 'A. Signer',
           }),
@@ -2986,7 +2979,7 @@ describe('PayrollService', () => {
       ],
       details: {
         version: 2,
-        company: { name: 'Acme Private Limited', address: null, registration: null, logoUrl: null, signatory: null },
+        company: { name: 'Acme Private Limited', address: null, addressComplete: false, registration: null, logoUrl: null, signatory: null },
         employee: { name: 'Asha Rao', code: 'E1', designation: 'Accountant', department: 'Accounts' },
         periodStart: '2026-04-01',
         periodEnd: '2026-04-30',
@@ -3088,8 +3081,6 @@ describe('PayrollService', () => {
           findFirst: jest.fn().mockResolvedValue({ firstName: 'Asha', lastName: 'Rao', employeeCode: 'E1', designation: { name: 'Accountant' } }),
         },
         tenant: { findUnique: jest.fn().mockResolvedValue({ name: 'Acme' }) },
-        legalEntity: { findFirst: jest.fn().mockResolvedValue(null) },
-        location: { findMany: jest.fn().mockResolvedValue([]) },
       };
       const service = new PayrollService(prisma as any, {} as any, {} as any, stubDenominators() as any, {} as any);
       const admin = { ...employee('emp-admin'), roles: ['Payroll Admin'] } as AuthUser;

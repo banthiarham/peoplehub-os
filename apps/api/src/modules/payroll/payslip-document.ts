@@ -23,23 +23,13 @@ export interface PayslipRegistration {
 
 export interface PayslipCompanyDetails {
   name: string;
+  /** The legal entity's registered address: address, city, state and pincode. */
   address: string | null;
+  /** False when the street address or pincode is missing, so payroll can complete it. */
+  addressComplete: boolean;
   registration: PayslipRegistration | null;
   logoUrl: string | null;
   signatory: string | null;
-}
-
-/**
- * The company address as Setup records it. Saving the Setup company form writes the street,
- * city and state to the first legal entity and the full address with pincode to the first
- * location (each by name). See `setupCompanyAddress` for how it is read back.
- */
-export interface SetupCompanyAddress {
-  primaryLegalEntityId: string | null;
-  address: string | null;
-  city: string | null;
-  state: string | null;
-  pincode: string | null;
 }
 
 /**
@@ -109,6 +99,7 @@ export interface PayslipSourceEmployee {
     address?: string | null;
     city?: string | null;
     state?: string | null;
+    pincode?: string | null;
     payslipSignatory?: string | null;
   } | null;
 }
@@ -144,6 +135,7 @@ export const PAYSLIP_EMPLOYEE_SELECT = {
       address: true,
       city: true,
       state: true,
+      pincode: true,
       payslipSignatory: true,
     },
   },
@@ -201,63 +193,14 @@ function joinAddress(parts: Array<string | null | undefined>): string | null {
  * The employee and company details printed on a payslip, from current records. Company
  * details come from the employee's legal entity, falling back to the tenant's name.
  */
-type AddressRecord = { address?: string | null; city?: string | null; state?: string | null; pincode?: string | null };
-
 /**
- * Setup's company address, taken whole from one record so street, city, state and pincode
- * always belong together: the primary legal entity when it has a street address (with the
- * primary location's pincode, which is where Setup stores it); otherwise the first location,
- * by name, that has a street address; otherwise just the city and state that are known.
+ * The legal entity's registered address, as entered in Settings → Legal entities (or the
+ * Setup company form, which saves to the primary legal entity): "street, city, state pincode".
  */
-export function setupCompanyAddress(
-  entity: ({ id: string } & AddressRecord) | null,
-  locations: AddressRecord[],
-): SetupCompanyAddress {
-  const primaryLegalEntityId = entity?.id ?? null;
-  const primaryLocation = locations[0] ?? null;
-  if (entity && clean(entity.address)) {
-    return {
-      primaryLegalEntityId,
-      address: clean(entity.address),
-      city: clean(entity.city) ?? clean(primaryLocation?.city),
-      state: clean(entity.state) ?? clean(primaryLocation?.state),
-      pincode: clean(primaryLocation?.pincode),
-    };
-  }
-  const withStreet = locations.find((location) => clean(location.address));
-  if (withStreet) {
-    return {
-      primaryLegalEntityId,
-      address: clean(withStreet.address),
-      city: clean(withStreet.city),
-      state: clean(withStreet.state),
-      pincode: clean(withStreet.pincode),
-    };
-  }
-  return {
-    primaryLegalEntityId,
-    address: null,
-    city: clean(entity?.city) ?? clean(primaryLocation?.city),
-    state: clean(entity?.state) ?? clean(primaryLocation?.state),
-    pincode: clean(primaryLocation?.pincode),
-  };
-}
-
-/**
- * The address printed on the payslip. A legal entity other than Setup's primary one that
- * records its own street address prints it; everyone else prints the Setup company address,
- * which is the complete one (street, city, state and pincode).
- */
-function companyAddress(entity: PayslipSourceEmployee['legalEntity'], setup: SetupCompanyAddress | null): string | null {
-  if (entity && clean(entity.address) && (!setup || entity.id !== setup.primaryLegalEntityId)) {
-    return joinAddress([entity.address, entity.city, entity.state]);
-  }
-  if (setup) {
-    const stateLine = [setup.state, setup.pincode].filter(Boolean).join(' ');
-    const address = joinAddress([setup.address, setup.city, stateLine]);
-    if (address) return address;
-  }
-  return entity ? joinAddress([entity.address, entity.city, entity.state]) : null;
+function companyAddress(entity: PayslipSourceEmployee['legalEntity']): string | null {
+  if (!entity) return null;
+  const stateLine = [clean(entity.state), clean(entity.pincode)].filter(Boolean).join(' ');
+  return joinAddress([entity.address, entity.city, stateLine]);
 }
 
 function companyRegistration(entity: PayslipSourceEmployee['legalEntity']): PayslipRegistration | null {
@@ -275,7 +218,6 @@ export function buildPayslipDetails(
   tenant: PayslipSourceTenant | null,
   month: number,
   year: number,
-  setup: SetupCompanyAddress | null = null,
 ): PayslipDetails {
   const entity = employee.legalEntity ?? null;
   const period = payPeriod(month, year, employee.joiningDate, employee.exitDate);
@@ -288,7 +230,8 @@ export function buildPayslipDetails(
         clean(tenant?.legalName) ??
         clean(tenant?.name) ??
         'Company',
-      address: companyAddress(entity, setup),
+      address: companyAddress(entity),
+      addressComplete: !!clean(entity?.address) && !!clean(entity?.pincode),
       registration: companyRegistration(entity),
       logoUrl: clean(tenant?.logoUrl),
       signatory: clean(entity?.payslipSignatory),
