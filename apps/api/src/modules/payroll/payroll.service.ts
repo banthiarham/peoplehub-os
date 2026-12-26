@@ -684,6 +684,57 @@ export class PayrollService {
     return dimensions.length > 0 ? { AND: dimensions } : {};
   }
 
+  /**
+   * The run, if any, that has already processed this employee's payroll for a month - the
+   * point from which their variable inputs for that month are locked.
+   *
+   * A run counts when it is past DRAFT and it covers the employee: it holds an entry for them,
+   * or its declared scope includes them (`executeRun` selects employees by legal entity and
+   * location alone, so an unset dimension covers everyone - the same reading as
+   * {@link monthlyScopeOverlapWhere}), or it is the run the input is attached to. Runs of other
+   * entities or locations therefore no longer lock an employee they never pay, while a
+   * tenant-wide run still locks everyone exactly as before. Checking the entries as well as
+   * the scope keeps an employee locked after moving location since their run processed them.
+   */
+  private async processedRunForEmployee(
+    tenantId: string,
+    employeeId: string,
+    month: number,
+    year: number,
+    options: {
+      employee?: { legalEntityId?: string | null; locationId?: string | null } | null;
+      payrollRunId?: string | null;
+    } = {},
+  ) {
+    const employee =
+      options.employee !== undefined
+        ? options.employee
+        : await this.prisma.employee.findFirst({
+            where: { id: employeeId, tenantId },
+            select: { legalEntityId: true, locationId: true },
+          });
+    const coversScope: Prisma.PayrollRunWhereInput = {
+      AND: [
+        { OR: [{ legalEntityId: null }, ...(employee?.legalEntityId ? [{ legalEntityId: employee.legalEntityId }] : [])] },
+        { OR: [{ locationId: null }, ...(employee?.locationId ? [{ locationId: employee.locationId }] : [])] },
+      ],
+    };
+    return this.prisma.payrollRun.findFirst({
+      where: {
+        tenantId,
+        month,
+        year,
+        status: { not: 'DRAFT' },
+        OR: [
+          { entries: { some: { employeeId } } },
+          coversScope,
+          ...(options.payrollRunId ? [{ id: options.payrollRunId }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+  }
+
   /** How a run's own scope reads in an error message. */
   private describeRunScope(run: { legalEntityId: string | null; locationId: string | null }): string {
     const parts = [
@@ -1676,8 +1727,8 @@ export class PayrollService {
    * because the service is the only place every caller passes through:
    *
    *  - a {@link SYSTEM_OWNED_INPUT_TYPES} type, which payroll writes for itself;
-   *  - an input for a period whose payroll has already moved past `DRAFT` when no run is
-   *    named — the same lock `updatePayrollInput` and `decidePayrollInput` apply, which an
+   *  - an input for a period whose payroll for this employee has already moved past `DRAFT`
+   *    when no run is named (see {@link processedRunForEmployee}) — the same lock `updatePayrollInput` and `decidePayrollInput` apply, which an
    *    omitted `payrollRunId` previously slipped past while still being picked up by any
    *    later run for that month (see the `payrollRunId: null` branch in `executeRun`).
    *    With a run named, that run's own status check stands unchanged.
@@ -1697,13 +1748,8 @@ export class PayrollService {
       if (!['DRAFT', 'PROCESSING', 'REVIEW'].includes(run.status)) {
         throw new BadRequestException('Inputs can only be added before payroll approval');
       }
-    } else {
-      const processedRun = await this.prisma.payrollRun.findFirst({
-        where: { tenantId, month: dto.month, year: dto.year, status: { not: 'DRAFT' } },
-      });
-      if (processedRun) {
-        throw new BadRequestException('Payroll for this period has already been processed; this input is locked');
-      }
+    } else if (await this.processedRunForEmployee(tenantId, dto.employeeId, dto.month, dto.year, { employee })) {
+      throw new BadRequestException('Payroll for this period has already been processed; this input is locked');
     }
     const created = await this.prisma.payrollVariableInput.create({
       data: {
@@ -1728,7 +1774,7 @@ export class PayrollService {
    * DRAFT/SUBMITTED inputs (e.g. attendance-generated overtime) can be corrected before
    * approval. An APPROVED input (e.g. overtime already reviewed) can still be corrected too,
    * but only up to the point payroll processing for its period has actually started - once a
-   * run for that month/year has moved past DRAFT, the input is locked to keep it consistent
+   * run covering the employee for that month/year has moved past DRAFT, the input is locked to keep it consistent
    * with what was already computed.
    */
   async updatePayrollInput(tenantId: string, actorId: string | undefined, id: string, dto: UpdatePayrollInputDto) {
@@ -1737,13 +1783,13 @@ export class PayrollService {
     if (!['DRAFT', 'SUBMITTED', 'APPROVED'].includes(input.status)) {
       throw new BadRequestException(`A payroll input that is ${input.status.toLowerCase()} cannot be edited`);
     }
-    if (input.status === 'APPROVED') {
-      const processedRun = await this.prisma.payrollRun.findFirst({
-        where: { tenantId, month: input.month, year: input.year, status: { not: 'DRAFT' } },
-      });
-      if (processedRun) {
-        throw new BadRequestException('Payroll for this period has already been processed; this input is locked');
-      }
+    if (
+      input.status === 'APPROVED' &&
+      (await this.processedRunForEmployee(tenantId, input.employeeId, input.month, input.year, {
+        payrollRunId: input.payrollRunId,
+      }))
+    ) {
+      throw new BadRequestException('Payroll for this period has already been processed; this input is locked');
     }
     const updated = await this.prisma.payrollVariableInput.update({
       where: { id },
@@ -1766,10 +1812,11 @@ export class PayrollService {
   async decidePayrollInput(tenantId: string, actorId: string | undefined, id: string, status: 'APPROVED' | 'REJECTED') {
     const input = await this.prisma.payrollVariableInput.findFirst({ where: { id, tenantId } });
     if (!input) throw new NotFoundException('Payroll input not found');
-    const processedRun = await this.prisma.payrollRun.findFirst({
-      where: { tenantId, month: input.month, year: input.year, status: { not: 'DRAFT' } },
-    });
-    if (processedRun) {
+    if (
+      await this.processedRunForEmployee(tenantId, input.employeeId, input.month, input.year, {
+        payrollRunId: input.payrollRunId,
+      })
+    ) {
       throw new BadRequestException('Payroll for this period has already been processed; this input is locked');
     }
     const updated = await this.prisma.payrollVariableInput.update({ where: { id }, data: { status } });

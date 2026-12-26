@@ -4622,25 +4622,41 @@ describe('PayrollService', () => {
   });
 
   describe('payroll input approval workflow', () => {
-    function inputHarness(input: Record<string, unknown>, options: { existingRuns?: Array<Record<string, unknown>> } = {}) {
-      const record = { id: 'input-1', tenantId: 'tenant-1', status: 'DRAFT', label: 'OT', amount: 1000, month: 7, year: 2026, ...input };
+    /**
+     * Evaluates the run filters the input lock builds - equality, `{ not }`, AND/OR and
+     * `entries: { some: { employeeId } }` - against fixture runs, so a scope clause that stops
+     * matching fails a test instead of silently finding nothing. A fixture run without
+     * `legalEntityId`/`locationId` is tenant-wide; `entryEmployeeIds` lists its entries.
+     */
+    function matchesRunWhere(run: Record<string, any>, where: Record<string, any>): boolean {
+      return Object.entries(where).every(([key, value]) => {
+        if (key === 'AND') return (value as Array<Record<string, any>>).every((clause) => matchesRunWhere(run, clause));
+        if (key === 'OR') return (value as Array<Record<string, any>>).some((clause) => matchesRunWhere(run, clause));
+        if (key === 'entries') return (run.entryEmployeeIds ?? []).includes(value.some.employeeId);
+        if (value && typeof value === 'object' && 'not' in value) return (run[key] ?? null) !== value.not;
+        return (run[key] ?? null) === value;
+      });
+    }
+
+    function inputHarness(
+      input: Record<string, unknown>,
+      options: { existingRuns?: Array<Record<string, unknown>>; employee?: Record<string, unknown> | null } = {},
+    ) {
+      const record = { id: 'input-1', tenantId: 'tenant-1', employeeId: 'emp-1', payrollRunId: null, status: 'DRAFT', label: 'OT', amount: 1000, month: 7, year: 2026, ...input };
       const runs = options.existingRuns ?? [];
       const prisma = {
         payrollVariableInput: {
           findFirst: jest.fn().mockResolvedValue(record),
           update: jest.fn((args: { data: Record<string, unknown> }) => Promise.resolve({ ...record, ...args.data })),
         },
+        employee: {
+          findFirst: jest.fn().mockResolvedValue(
+            options.employee === undefined ? { legalEntityId: null, locationId: null } : options.employee,
+          ),
+        },
         payrollRun: {
           findFirst: jest.fn(({ where }: { where: Record<string, any> }) =>
-            Promise.resolve(
-              runs.find(
-                (run) =>
-                  run.tenantId === where.tenantId &&
-                  run.month === where.month &&
-                  run.year === where.year &&
-                  run.status !== where.status.not,
-              ) ?? null,
-            ),
+            Promise.resolve(runs.find((run) => matchesRunWhere(run, where)) ?? null),
           ),
         },
         auditLog: { create: jest.fn().mockResolvedValue({}) },
@@ -4722,9 +4738,11 @@ describe('PayrollService', () => {
       const result = await service.updatePayrollInput('tenant-1', 'user-1', 'input-1', { amount: 1500 });
 
       expect(result.amount).toBe(1500);
-      expect(prisma.payrollRun.findFirst).toHaveBeenCalledWith({
-        where: { tenantId: 'tenant-1', month: 7, year: 2026, status: { not: 'DRAFT' } },
-      });
+      expect(prisma.payrollRun.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ tenantId: 'tenant-1', month: 7, year: 2026, status: { not: 'DRAFT' } }),
+        }),
+      );
     });
 
     it('still allows editing an APPROVED input while its period run exists but is still DRAFT', async () => {
@@ -4749,6 +4767,79 @@ describe('PayrollService', () => {
         service.updatePayrollInput('tenant-1', 'user-1', 'input-1', { amount: 1500 }),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.payrollVariableInput.update).not.toHaveBeenCalled();
+    });
+
+    describe('the input lock is per employee', () => {
+      const delhiRun = { id: 'run-delhi', tenantId: 'tenant-1', month: 7, year: 2026, status: 'REVIEW', locationId: 'loc-delhi' };
+      const mumbaiEmployee = { legalEntityId: 'le-1', locationId: 'loc-mumbai' };
+
+      it("lets another location's processed run leave this employee's approved input editable", async () => {
+        const { prisma, service } = inputHarness(
+          { status: 'APPROVED' },
+          { existingRuns: [delhiRun], employee: mumbaiEmployee },
+        );
+
+        await expect(
+          service.updatePayrollInput('tenant-1', 'user-1', 'input-1', { amount: 1500 }),
+        ).resolves.toMatchObject({ amount: 1500 });
+        expect(prisma.payrollVariableInput.update).toHaveBeenCalled();
+      });
+
+      it("lets another location's processed run leave this employee's input decidable", async () => {
+        const { service } = inputHarness({ status: 'APPROVED' }, { existingRuns: [delhiRun], employee: mumbaiEmployee });
+
+        await expect(
+          service.decidePayrollInput('tenant-1', 'user-1', 'input-1', 'REJECTED'),
+        ).resolves.toMatchObject({ status: 'REJECTED' });
+      });
+
+      it("locks the input once the employee's own location run is past DRAFT", async () => {
+        const { service } = inputHarness(
+          { status: 'APPROVED' },
+          { existingRuns: [{ ...delhiRun, id: 'run-mumbai', locationId: 'loc-mumbai' }], employee: mumbaiEmployee },
+        );
+
+        await expect(
+          service.decidePayrollInput('tenant-1', 'user-1', 'input-1', 'REJECTED'),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('does not lock it for a run of another legal entity at the same location', async () => {
+        // Both dimensions must cover the employee: same location, different legal entity.
+        const { service } = inputHarness(
+          { status: 'APPROVED' },
+          {
+            existingRuns: [{ ...delhiRun, id: 'run-le2', locationId: 'loc-mumbai', legalEntityId: 'le-2' }],
+            employee: mumbaiEmployee,
+          },
+        );
+
+        await expect(
+          service.decidePayrollInput('tenant-1', 'user-1', 'input-1', 'REJECTED'),
+        ).resolves.toMatchObject({ status: 'REJECTED' });
+      });
+
+      it('keeps the input locked after the employee moved away from the run that processed them', async () => {
+        const { service } = inputHarness(
+          { status: 'APPROVED' },
+          { existingRuns: [{ ...delhiRun, entryEmployeeIds: ['emp-1'] }], employee: mumbaiEmployee },
+        );
+
+        await expect(
+          service.updatePayrollInput('tenant-1', 'user-1', 'input-1', { amount: 1500 }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('locks an input attached to a run that is past DRAFT', async () => {
+        const { service } = inputHarness(
+          { status: 'APPROVED', payrollRunId: 'run-delhi' },
+          { existingRuns: [delhiRun], employee: mumbaiEmployee },
+        );
+
+        await expect(
+          service.decidePayrollInput('tenant-1', 'user-1', 'input-1', 'REJECTED'),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
     });
 
     it('refuses to edit a REJECTED input', async () => {
@@ -4781,10 +4872,7 @@ describe('PayrollService', () => {
               runs.find((run) =>
                 where.id
                   ? run.id === where.id && run.tenantId === where.tenantId
-                  : run.tenantId === where.tenantId &&
-                    run.month === where.month &&
-                    run.year === where.year &&
-                    run.status !== where.status.not,
+                  : matchesRunWhere(run, where),
               ) ?? null,
             ),
           ),
@@ -4860,9 +4948,35 @@ describe('PayrollService', () => {
         await expect(
           service.createPayrollInput('tenant-1', 'user-1', newInput() as never),
         ).rejects.toBeInstanceOf(BadRequestException);
-        expect(prisma.payrollRun.findFirst).toHaveBeenCalledWith({
-          where: { tenantId: 'tenant-1', month: 7, year: 2026, status: { not: 'DRAFT' } },
+        expect(prisma.payrollRun.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ tenantId: 'tenant-1', month: 7, year: 2026, status: { not: 'DRAFT' } }),
+          }),
+        );
+        expect(prisma.payrollVariableInput.create).not.toHaveBeenCalled();
+      });
+
+      it("allows an input for an employee whose location's run has not started, beside another location's processed run", async () => {
+        const { prisma, service } = createHarness({
+          existingRuns: [{ id: 'run-delhi', tenantId: 'tenant-1', month: 7, year: 2026, status: 'REVIEW', locationId: 'loc-delhi' }],
+          employee: { id: 'emp-1', tenantId: 'tenant-1', legalEntityId: 'le-1', locationId: 'loc-mumbai' },
         });
+
+        await expect(
+          service.createPayrollInput('tenant-1', 'user-1', newInput() as never),
+        ).resolves.toMatchObject({ type: 'BONUS' });
+        expect(prisma.payrollVariableInput.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('still refuses everyone once a tenant-wide run is past DRAFT', async () => {
+        const { prisma, service } = createHarness({
+          existingRuns: [{ id: 'run-all', tenantId: 'tenant-1', month: 7, year: 2026, status: 'REVIEW' }],
+          employee: { id: 'emp-1', tenantId: 'tenant-1', legalEntityId: 'le-1', locationId: 'loc-mumbai' },
+        });
+
+        await expect(
+          service.createPayrollInput('tenant-1', 'user-1', newInput() as never),
+        ).rejects.toThrow('this input is locked');
         expect(prisma.payrollVariableInput.create).not.toHaveBeenCalled();
       });
 
