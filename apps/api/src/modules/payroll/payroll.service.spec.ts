@@ -3716,6 +3716,41 @@ describe('PayrollService', () => {
           expect(payoutCreates(prisma)).toHaveLength(1);
         });
 
+        it('18b. FORFEIT still pays a grant whose usage period ended before it expired', async () => {
+          // Monthly period: earned 3 Jan, unused by 31 Jan, expiresAt 3 Apr. It closed at the
+          // period end, never reached its expiry, so January settles it as it always did.
+          const { service, prisma } = buildProcessRunHarness({
+            run: { month: 1, year: 2024 },
+            finalizations: finalized(1, 2024),
+            payrollPolicies: policy({ compOffUsagePeriod: 'MONTHLY', compOffExpiryTreatment: 'FORFEIT' }),
+            employeeOverrides: basicSalary(26000),
+            availableCompOffGrants: [
+              {
+                ...grant,
+                id: 'grant-period-end',
+                earnedDate: new Date(Date.UTC(2024, 0, 3)),
+                expiresAt: new Date(Date.UTC(2024, 3, 3)),
+              },
+            ],
+          });
+          await service.processRun('tenant-1', 'run-1');
+
+          const creates = payoutCreates(prisma);
+          expect(creates).toHaveLength(1);
+          expect(creates[0]).toMatchObject({ month: 1, year: 2024, metadata: { grantIds: ['grant-period-end'] } });
+        });
+
+        it('18c. FORFEIT with carry-forward forfeits at the expiry date', async () => {
+          const base = {
+            payrollPolicies: annual('FORFEIT', { compOffCarryForwardEnabled: true }),
+            employeeOverrides: basicSalary(26000),
+            availableCompOffGrants: [{ ...grant, expiresAt: new Date(Date.UTC(2025, 3, 20)) }],
+          };
+          const april = buildProcessRunHarness({ run: { month: 4, year: 2025 }, finalizations: finalized(4, 2025), ...base });
+          await april.service.processRun('tenant-1', 'run-1');
+          expect(payoutCreates(april.prisma)).toHaveLength(0);
+        });
+
         it('22. FORFEIT does not disturb a grant a locked run already owns', async () => {
           // Forfeiting is about future payment, never about reversing money already paid.
           const { service, prisma } = buildProcessRunHarness({

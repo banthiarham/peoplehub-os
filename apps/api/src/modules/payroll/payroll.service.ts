@@ -2074,7 +2074,7 @@ export class PayrollService {
    * can, see `applyCompOffOffsets`) and `CompOffGrant` itself is never written.
    *
    * A grant becomes eligible for the run whose month contains the date its usage period
-   * actually closes (see {@link compOffClosureDate}): the end of its earned month/year for
+   * actually closes (see {@link compOffClosure}): the end of its earned month/year for
    * `MONTHLY`/`ANNUAL`, or, when `compOffCarryForwardEnabled` lets it survive that boundary,
    * the later of that period end and its own `expiresAt` (unchanged from Phase 4, never
    * invented here). Tying eligibility to that one closing month, rather than "any AVAILABLE
@@ -2082,7 +2082,7 @@ export class PayrollService {
    * the same grant again without needing to mutate its status.
    *
    * `expiresAt` is deliberately *not* a separate disqualifier, and nothing here reads the wall
-   * clock. {@link compOffClosureDate} already folds `expiresAt` into the end of the usage window
+   * clock. {@link compOffClosure} already folds `expiresAt` into the end of the usage window
    * exactly where the usage rule gives it effect, so a grant whose `expiresAt` has passed is not
    * a grant that was forfeited - it is a grant that stayed usable to the close of its window
    * (`validateCompOffUsage` never consults `expiresAt` for a usage inside the earned period) and
@@ -2217,8 +2217,10 @@ export class PayrollService {
       // paid it. A paid grant stays AVAILABLE, so without this every later month's run would
       // repeat the warning for every grant ever paid and block approval each time.
       const ownedPolicy = await resolvePolicy(owned.employeeId);
-      const ownedClosure = this.compOffClosureDate(ownedPolicy, owned);
-      if (ownedClosure < monthStart || ownedClosure > monthEnd) continue;
+      const ownedClosure = this.compOffClosure(ownedPolicy, owned);
+      if (ownedClosure.date < monthStart || ownedClosure.date > monthEnd) continue;
+      // Forfeited at expiry: no payout was due, so there is nothing to have paid twice.
+      if (ownedPolicy.compOffExpiryTreatment === CompOffExpiryTreatment.FORFEIT && ownedClosure.byExpiry) continue;
       const status = claimedGrants.get(owned.id)?.status;
       warnSkipped(
         owned.employeeId,
@@ -2238,13 +2240,13 @@ export class PayrollService {
         continue;
       }
       const policy = await resolvePolicy(grant.employeeId);
-      // FORFEIT is the one treatment that pays nothing: the grant stopped being usable and
-      // the tenant chose for that to be the end of it. Skipped here rather than filtered out
-      // of the query, because the treatment is resolved per employee location and two
-      // employees in the same run can legitimately resolve different policies.
-      if (policy.compOffExpiryTreatment === CompOffExpiryTreatment.FORFEIT) continue;
-      const closureDate = this.compOffClosureDate(policy, grant);
-      if (closureDate < monthStart || closureDate > monthEnd) continue;
+      const closure = this.compOffClosure(policy, grant);
+      if (closure.date < monthStart || closure.date > monthEnd) continue;
+      // FORFEIT pays nothing for a grant that reached its expiry date unused: the tenant chose
+      // for expiry to be the end of it. A grant whose usage period ended first never expired,
+      // so it is settled exactly as before. Decided per grant rather than in the query,
+      // because the treatment is resolved per employee location.
+      if (policy.compOffExpiryTreatment === CompOffExpiryTreatment.FORFEIT && closure.byExpiry) continue;
       const entry = eligibleByEmployee.get(grant.employeeId) ?? { days: 0, grantIds: [] };
       entry.days = round2(entry.days + grant.days);
       entry.grantIds.push(grant.id);
@@ -2328,14 +2330,19 @@ export class PayrollService {
    * `validateCompOffUsage` applies once carry-forward lets usage cross that boundary - never
    * earlier, and never past an `expiresAt` it doesn't have.
    */
-  private compOffClosureDate(
+  /**
+   * When a grant's usage window closes, and whether it closed because the grant reached an
+   * enforced expiry date (`byExpiry`) rather than the end of its usage period. Only enforced
+   * treatments can close by expiry; `NOT_ENFORCED` never does.
+   */
+  private compOffClosure(
     policy: {
       compOffUsagePeriod: CompOffUsagePeriod;
       compOffCarryForwardEnabled: boolean;
       compOffExpiryTreatment: CompOffExpiryTreatment;
     },
     grant: { earnedDate: Date; expiresAt: Date | null },
-  ): Date {
+  ): { date: Date; byExpiry: boolean } {
     const periodEnd = this.compOffPeriodEnd(policy.compOffUsagePeriod, grant.earnedDate);
 
     // Enforced expiry: `expiresAt` is a real deadline, so the usage window closes there even
@@ -2345,14 +2352,18 @@ export class PayrollService {
     // keeps it to exactly one run. Without an `expiresAt` there is no deadline to enforce and
     // the period end still governs.
     if (policy.compOffExpiryTreatment !== CompOffExpiryTreatment.NOT_ENFORCED) {
-      if (!grant.expiresAt) return periodEnd;
-      if (policy.compOffCarryForwardEnabled) return grant.expiresAt;
-      return grant.expiresAt < periodEnd ? grant.expiresAt : periodEnd;
+      if (!grant.expiresAt) return { date: periodEnd, byExpiry: false };
+      if (policy.compOffCarryForwardEnabled) return { date: grant.expiresAt, byExpiry: true };
+      // On the period end itself the grant is both out of period and expired; it did reach
+      // its expiry date, so it counts as expired.
+      return grant.expiresAt <= periodEnd
+        ? { date: grant.expiresAt, byExpiry: true }
+        : { date: periodEnd, byExpiry: false };
     }
 
-    if (!policy.compOffCarryForwardEnabled) return periodEnd;
-    if (!grant.expiresAt || grant.expiresAt <= periodEnd) return periodEnd;
-    return grant.expiresAt;
+    if (!policy.compOffCarryForwardEnabled) return { date: periodEnd, byExpiry: false };
+    if (!grant.expiresAt || grant.expiresAt <= periodEnd) return { date: periodEnd, byExpiry: false };
+    return { date: grant.expiresAt, byExpiry: false };
   }
 
   /** Last day of the calendar month (`MONTHLY`) or calendar year (`ANNUAL`) `earnedDate` falls in. */
