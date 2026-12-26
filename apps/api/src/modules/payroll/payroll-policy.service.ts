@@ -113,7 +113,9 @@ export class PayrollPolicyService {
       compOffUnusedTreatment: dto.compOffUnusedTreatment ?? policy.compOffUnusedTreatment,
       compOffUsagePeriod: dto.compOffUsagePeriod ?? policy.compOffUsagePeriod,
       compOffCarryForwardEnabled: dto.compOffCarryForwardEnabled ?? policy.compOffCarryForwardEnabled,
-      compOffExpiryDays: dto.compOffExpiryDays ?? policy.compOffExpiryDays,
+      // An explicit null resets the window to the 90-day default; only an omitted field keeps
+      // the stored value. `??` would treat both the same and make the reset impossible.
+      compOffExpiryDays: dto.compOffExpiryDays !== undefined ? dto.compOffExpiryDays : policy.compOffExpiryDays,
       compOffExpiryTreatment: dto.compOffExpiryTreatment ?? policy.compOffExpiryTreatment,
     };
 

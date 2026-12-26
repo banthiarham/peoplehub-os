@@ -301,6 +301,15 @@ describe('PayrollPolicyService.resolve precedence', () => {
       ).rejects.toThrow('compOffExpiryDays must be an integer between 1 and 1095');
     });
 
+    it('resets a saved validity window to the default when sent null', async () => {
+      const stored = { ...tenantDefault, compOffExpiryDays: 30, compOffExpiryTreatment: CompOffExpiryTreatment.NOT_ENFORCED };
+      const prisma = buildPrisma({ policies: [stored] });
+
+      const updated = await newService(prisma).update('tenant-1', stored.id, { compOffExpiryDays: null });
+
+      expect(updated.compOffExpiryDays).toBeNull();
+    });
+
     it('refuses PAY_OUT on expiry while unused Comp-Off is unpaid', async () => {
       // PAY_OUT pays through the unused-comp-off payout, which UNPAID switches off: saving it
       // would promise a payout that never comes.

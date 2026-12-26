@@ -143,8 +143,8 @@ export function PayrollPoliciesTab() {
         compOffUnusedTreatment: form.compOffUnusedTreatment,
         compOffUsagePeriod: form.compOffUsagePeriod,
         compOffCarryForwardEnabled: form.compOffCarryForwardEnabled,
-        // Omitted rather than sent as null, so a blank field keeps the API's own default.
-        ...(form.compOffExpiryDays !== null && { compOffExpiryDays: form.compOffExpiryDays }),
+        // Null when blank: the API resets the window to its 90-day default.
+        compOffExpiryDays: form.compOffExpiryDays,
         compOffExpiryTreatment: form.compOffExpiryTreatment,
       };
       return scopedPolicy

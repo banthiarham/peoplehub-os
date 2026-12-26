@@ -69,7 +69,8 @@ export class UpsertPayrollPolicyDto {
   @ApiPropertyOptional({
     description:
       'How many days a newly credited Comp-Off stays valid, counted from the day it was ' +
-      'earned. Omit to keep the 90-day default. Read only when a grant is created, so ' +
+      'earned. Null resets it to the 90-day default; omit it to keep the stored value. Read ' +
+      'only when a grant is created, so ' +
       'changing it never re-dates an existing grant.',
     minimum: MIN_COMP_OFF_EXPIRY_DAYS,
     maximum: MAX_COMP_OFF_EXPIRY_DAYS,
@@ -79,7 +80,7 @@ export class UpsertPayrollPolicyDto {
   @IsInt()
   @Min(MIN_COMP_OFF_EXPIRY_DAYS)
   @Max(MAX_COMP_OFF_EXPIRY_DAYS)
-  compOffExpiryDays?: number;
+  compOffExpiryDays?: number | null;
 
   @ApiPropertyOptional({
     enum: CompOffExpiryTreatment,
