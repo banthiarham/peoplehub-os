@@ -2165,7 +2165,7 @@ export class PayrollService {
         status: 'AVAILABLE',
         paidInPayrollRunId: { not: null },
       },
-      select: { id: true, employeeId: true, paidInPayrollRunId: true },
+      select: { id: true, employeeId: true, earnedDate: true, expiresAt: true, paidInPayrollRunId: true },
     });
 
     // Payouts other runs hold for these employees. This run's own rows are excluded, so the
@@ -2215,6 +2215,12 @@ export class PayrollService {
     // caused the claim, which is normally still there - and when it is not, the run id alone
     // still tells the operator where to look.
     for (const owned of ownedGrants) {
+      // Only in the month the payout falls due - the one month this run would otherwise have
+      // paid it. A paid grant stays AVAILABLE, so without this every later month's run would
+      // repeat the warning for every grant ever paid and block approval each time.
+      const ownedPolicy = await resolvePolicy(owned.employeeId);
+      const ownedClosure = this.compOffClosureDate(ownedPolicy, owned);
+      if (ownedClosure < monthStart || ownedClosure > monthEnd) continue;
       const status = claimedGrants.get(owned.id)?.status;
       warnSkipped(
         owned.employeeId,

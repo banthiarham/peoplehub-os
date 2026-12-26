@@ -344,6 +344,8 @@ function buildProcessRunHarness(options: {
               matching.map((grant, index) => ({
                 id: grant.id ?? `grant-${index}`,
                 employeeId: grant.employeeId,
+                earnedDate: grant.earnedDate,
+                expiresAt: grant.expiresAt ?? null,
                 paidInPayrollRunId: grant.paidInPayrollRunId ?? null,
               })),
             );
@@ -3523,6 +3525,24 @@ describe('PayrollService', () => {
 
           expect(entryFor('emp-1').warnings).toContainEqual(
             expect.stringContaining('Unused comp-off grant-owned was already paid out in payroll run run-locked'),
+          );
+        });
+
+        it('15k2. stays quiet in a month the grant was not due, so later runs are not blocked', async () => {
+          // Annual grant earned Feb 2024 falls due in December 2024. A paid grant stays
+          // AVAILABLE for good, so January's run must not keep warning about it.
+          const { service, prisma, entryFor } = buildProcessRunHarness({
+            ...ownedBase,
+            run: { month: 1, year: 2025 },
+            finalizations: finalized(1, 2025),
+            availableCompOffGrants: [{ ...ownedGrant, paidInPayrollRunId: 'run-locked' }],
+          });
+
+          await service.processRun('tenant-1', 'run-1');
+
+          expect(payoutCreates(prisma)).toHaveLength(0);
+          expect(entryFor('emp-1').warnings ?? []).not.toContainEqual(
+            expect.stringContaining('grant-owned was already paid out'),
           );
         });
 
