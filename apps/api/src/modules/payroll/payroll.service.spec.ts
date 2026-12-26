@@ -1375,7 +1375,16 @@ describe('PayrollService', () => {
      * the callback throws - so "a failed balance update rolls back the claim" is actually
      * exercised rather than assumed.
      */
-    function loanHarness(options: { installments?: Array<Record<string, any>>; loan?: Record<string, any> } = {}) {
+    function loanHarness(
+      options: {
+        installments?: Array<Record<string, any>>;
+        loan?: Record<string, any>;
+        /** A grant decided after the advisory check, so the claim inside the lock comes up short. */
+        compOffClaimFails?: boolean;
+        /** Another lock moved the run first, so the final status change matches nothing. */
+        statusMoveFails?: boolean;
+      } = {},
+    ) {
       const loan = {
         id: 'loan-1',
         tenantId: 'tenant-1',
@@ -1434,16 +1443,30 @@ describe('PayrollService', () => {
       // `lockRun` also runs its comp-off claim and its status transition inside a transaction,
       // so the transaction client has to answer those too. This harness carries no comp-off
       // payout, which is the ordinary case: the claim finds no grant ids and returns early.
+      const runEntries = {
+        findMany: jest.fn().mockResolvedValue([
+          { employeeId: 'emp-1', components: [{ code: 'LOAN_EMI', monthly: 1000 }] },
+        ]),
+      };
       const runTables = {
         payrollRun: {
           findFirst: jest.fn().mockResolvedValue({ status: 'APPROVED' }),
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          updateMany: jest.fn().mockResolvedValue({ count: options.statusMoveFails ? 0 : 1 }),
           findFirstOrThrow: jest.fn().mockResolvedValue({ id: 'run-1', status: 'LOCKED' }),
         },
-        payrollVariableInput: { findMany: jest.fn().mockResolvedValue([]) },
+        payrollRunEmployee: runEntries,
+        payrollVariableInput: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue(options.compOffClaimFails ? [{ metadata: { grantIds: ['grant-1'] } }] : []),
+        },
         compOffGrant: {
           updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-          findMany: jest.fn().mockResolvedValue([]),
+          findMany: jest
+            .fn()
+            .mockResolvedValue(
+              options.compOffClaimFails ? [{ id: 'grant-1', status: 'USED', paidInPayrollRunId: null }] : [],
+            ),
         },
       };
 
@@ -1452,21 +1475,19 @@ describe('PayrollService', () => {
           findFirst: jest.fn().mockResolvedValue({ id: 'run-1', tenantId: 'tenant-1', status: 'APPROVED', month: 7, year: 2026 }),
           update: jest.fn().mockResolvedValue({ id: 'run-1', status: 'LOCKED' }),
         },
-        payrollRunEmployee: {
-          findMany: jest.fn().mockResolvedValue([
-            { employeeId: 'emp-1', components: [{ code: 'LOAN_EMI', monthly: 1000 }] },
-          ]),
-        },
+        payrollRunEmployee: runEntries,
         payrollVariableInput: { findMany: jest.fn().mockResolvedValue([]) },
         ...client,
-        // Interactive transaction with rollback: the store is snapshotted, and restored if the
-        // callback rejects, which is what a real transaction gives this code.
+        // Interactive transaction with rollback: the installments and the loan are snapshotted,
+        // and restored if the callback rejects, which is what a real transaction gives this code.
         $transaction: jest.fn(async (fn: any) => {
           const snapshot = installments.map((row) => ({ ...row }));
+          const loanSnapshot = { ...loan };
           try {
             return await fn({ ...client, ...runTables });
           } catch (error) {
             installments = snapshot;
+            Object.assign(loan, loanSnapshot);
             throw error;
           }
         }),
@@ -1570,6 +1591,37 @@ describe('PayrollService', () => {
       // The installment is still SCHEDULED: the month was not consumed by a lock that failed.
       expect(installmentFor()).toMatchObject({ status: 'SCHEDULED' });
       expect(installmentFor()?.payrollRunId).toBeUndefined();
+    });
+
+    it('records no installment and keeps the loan open when the comp-off claim fails', async () => {
+      // The final EMI: had it been recorded before the failed lock, the loan would be CLOSED
+      // and a reprocess (which reads only ACTIVE loans) would drop the EMI from the payslip.
+      const lastEmi = { ...scheduled, openingBalance: 1000, closingBalance: 0 };
+      const { service, loan, installmentFor } = loanHarness({
+        installments: [lastEmi],
+        loan: { outstanding: 1000, paidInstallments: 1 },
+        compOffClaimFails: true,
+      });
+
+      await expect(service.lockRun('tenant-1', 'run-1', 'user-1')).rejects.toBeInstanceOf(ConflictException);
+
+      expect(installmentFor()).toMatchObject({ status: 'SCHEDULED' });
+      expect(loan).toMatchObject({ outstanding: 1000, paidInstallments: 1, status: 'ACTIVE' });
+    });
+
+    it('rolls recorded installments back when the run changed before it could be locked', async () => {
+      const lastEmi = { ...scheduled, openingBalance: 1000, closingBalance: 0 };
+      const { service, loan, installmentFor } = loanHarness({
+        installments: [lastEmi],
+        loan: { outstanding: 1000, paidInstallments: 1 },
+        statusMoveFails: true,
+      });
+
+      await expect(service.lockRun('tenant-1', 'run-1', 'user-1')).rejects.toBeInstanceOf(ConflictException);
+
+      expect(installmentFor()).toMatchObject({ status: 'SCHEDULED' });
+      expect(installmentFor()?.payrollRunId).toBeUndefined();
+      expect(loan).toMatchObject({ outstanding: 1000, paidInstallments: 1, status: 'ACTIVE' });
     });
 
     it('does not touch the loan when nothing could be claimed', async () => {

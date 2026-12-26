@@ -1460,16 +1460,12 @@ export class PayrollService {
     // mismatch in the operator's language - while the claim below is what actually enforces it.
     await this.assertCompOffPayoutsCurrent(tenantId, run);
 
-    // Deliberately outside the transaction below, and deliberately before it. Each loan takes
-    // its own interactive transaction, which cannot nest inside another, and a run with many
-    // borrowers would otherwise hold the comp-off row locks for the whole loop. Running it
-    // first keeps the ordering this method has always had: a failure here leaves the run
-    // APPROVED with some installments recorded, which is safe because `(loanId, month, year)`
-    // makes every one of them idempotent on the retry - the same tolerance locking already
-    // relied on. Nothing it writes depends on the comp-off claim, and nothing in the claim
-    // depends on it.
-    await this.recordLoanInstallmentsForRun(run);
-
+    // One transaction for everything locking writes: the comp-off claim, the loan installments
+    // and the status change. If any part fails - a grant decided a moment ago, a concurrent
+    // lock - all of it rolls back and the run stays APPROVED exactly as it was. Recording the
+    // installments first and outside it could deduct (and close) a loan for a lock that then
+    // failed; a reprocess, which only reads ACTIVE loans, would then drop that EMI from the
+    // payslip for good. The timeout leaves room for runs with many borrowers.
     const updated = await this.prisma.$transaction(async (tx) => {
       // Re-read inside the transaction rather than trusting the row fetched above: the status
       // that matters is the one holding when the claim is taken, not when the request arrived.
@@ -1482,9 +1478,11 @@ export class PayrollService {
       }
 
       await this.claimCompOffGrantsForRun(tx, tenantId, { id });
+      await this.recordLoanInstallmentsForRun(tx, run);
 
       // Conditional on the status the claim was taken against, so two simultaneous locks
-      // cannot both move the run - and the loser's claims roll back with its transaction.
+      // cannot both move the run - and the loser's claims and installments roll back with its
+      // transaction.
       const moved = await tx.payrollRun.updateMany({
         where: { id, tenantId, status: 'APPROVED' },
         data: { status: 'LOCKED', lockedAt: new Date(), lockedById: userId },
@@ -1493,7 +1491,7 @@ export class PayrollService {
         throw new ConflictException('Payroll run changed while it was being locked; reload and try again');
       }
       return tx.payrollRun.findFirstOrThrow({ where: { id } });
-    });
+    }, { timeout: 30_000 });
 
     await this.audit(tenantId, userId, 'PAYROLL_RUN_LOCKED', 'PayrollRun', id, run, updated);
     return updated;
@@ -3090,14 +3088,21 @@ export class PayrollService {
     return rows;
   }
 
-  private async recordLoanInstallmentsForRun(run: { id: string; tenantId: string; month: number; year: number }) {
-    const entries = await this.prisma.payrollRunEmployee.findMany({
+  /**
+   * Records this month's loan installments for a run being locked. Runs inside `lockRun`'s
+   * transaction, so the installments commit only if the lock does.
+   */
+  private async recordLoanInstallmentsForRun(
+    tx: Prisma.TransactionClient,
+    run: { id: string; tenantId: string; month: number; year: number },
+  ) {
+    const entries = await tx.payrollRunEmployee.findMany({
       where: { payrollRunId: run.id },
       select: { employeeId: true, components: true },
     });
     for (const entry of entries) {
       if (this.componentAmount(this.payrollComponents(entry.components), 'LOAN_EMI') <= 0) continue;
-      const loans = await this.prisma.loan.findMany({
+      const loans = await tx.loan.findMany({
         where: { tenantId: run.tenantId, employeeId: entry.employeeId, status: 'ACTIVE' },
       });
       for (const loan of loans) {
@@ -3119,44 +3124,42 @@ export class PayrollService {
         // unique, so exactly one caller can move it out of SCHEDULED, and only that caller
         // advances the balance. A row already DEDUCTED keeps its own balances, run id and
         // timestamp - the record of the deduction that actually happened - and a WAIVED row is
-        // left waived rather than being turned into a deduction. Claim and advance share one
-        // interactive transaction, so a failure to advance rolls the claim back.
-        await this.prisma.$transaction(async (tx) => {
-          const claimed = await tx.loanInstallment.updateMany({
-            where: { loanId: loan.id, month: run.month, year: run.year, status: 'SCHEDULED' },
-            data: deduction,
-          });
-          // No SCHEDULED row: either this month was never scheduled (a loan predating the
-          // generated schedule, or a month past `totalInstallments` that is still due) and the
-          // row is created here, or the row exists in a terminal state and the unique key makes
-          // this insert a no-op - which is the already-deducted/waived case.
-          const owns =
-            claimed.count > 0 ||
-            (
-              await tx.loanInstallment.createMany({
-                data: [
-                  {
-                    tenantId: run.tenantId,
-                    loanId: loan.id,
-                    employeeId: loan.employeeId,
-                    month: run.month,
-                    year: run.year,
-                    ...deduction,
-                  },
-                ],
-                skipDuplicates: true,
-              })
-            ).count > 0;
-          if (!owns) return;
+        // left waived rather than being turned into a deduction. Claim and advance share the
+        // lock's transaction, so a failure to advance rolls the claim back.
+        const claimed = await tx.loanInstallment.updateMany({
+          where: { loanId: loan.id, month: run.month, year: run.year, status: 'SCHEDULED' },
+          data: deduction,
+        });
+        // No SCHEDULED row: either this month was never scheduled (a loan predating the
+        // generated schedule, or a month past `totalInstallments` that is still due) and the
+        // row is created here, or the row exists in a terminal state and the unique key makes
+        // this insert a no-op - which is the already-deducted/waived case.
+        const owns =
+          claimed.count > 0 ||
+          (
+            await tx.loanInstallment.createMany({
+              data: [
+                {
+                  tenantId: run.tenantId,
+                  loanId: loan.id,
+                  employeeId: loan.employeeId,
+                  month: run.month,
+                  year: run.year,
+                  ...deduction,
+                },
+              ],
+              skipDuplicates: true,
+            })
+          ).count > 0;
+        if (!owns) continue;
 
-          await tx.loan.update({
-            where: { id: loan.id },
-            data: {
-              outstanding: closingBalance,
-              paidInstallments: { increment: closingBalance < openingBalance ? 1 : 0 },
-              ...(closingBalance <= 0 && { status: 'CLOSED' }),
-            },
-          });
+        await tx.loan.update({
+          where: { id: loan.id },
+          data: {
+            outstanding: closingBalance,
+            paidInstallments: { increment: closingBalance < openingBalance ? 1 : 0 },
+            ...(closingBalance <= 0 && { status: 'CLOSED' }),
+          },
         });
       }
     }
