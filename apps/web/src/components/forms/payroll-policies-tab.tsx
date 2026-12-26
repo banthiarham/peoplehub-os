@@ -117,6 +117,11 @@ export function PayrollPoliciesTab() {
     form.salaryBasis !== 'FIXED_DAYS' ||
     (Number.isInteger(fixedDaysNumber) && fixedDaysNumber >= 1 && fixedDaysNumber <= 31);
 
+  // Pay out on expiry pays through the unused Comp-Off payout, so it needs that set to pay;
+  // the API refuses the combination too.
+  const payOutNeedsPaidUnused =
+    form.compOffEnabled && form.compOffExpiryTreatment === 'PAY_OUT' && form.compOffUnusedTreatment !== 'PAY';
+
   // Warned only when the *saved* policy is not already enforcing, so an admin editing an
   // enforced policy is not re-warned about a decision they made long ago.
   const expiryEnforcementWarning =
@@ -354,7 +359,9 @@ export function PayrollPoliciesTab() {
                     >
                       <option value="NOT_ENFORCED">Not enforced (current behaviour)</option>
                       <option value="FORFEIT">Forfeit - cannot be used or paid</option>
-                      <option value="PAY_OUT">Pay out - cannot be used, still paid</option>
+                      <option value="PAY_OUT" disabled={form.compOffUnusedTreatment !== 'PAY'}>
+                        Pay out - cannot be used, still paid
+                      </option>
                     </Select>
                     <span className="block font-normal text-ink-faint">
                       Not enforced means the expiry date is informational: a Comp-Off stays
@@ -362,6 +369,13 @@ export function PayrollPoliciesTab() {
                     </span>
                   </label>
                 </div>
+
+                {payOutNeedsPaidUnused && (
+                  <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-ink">
+                    Pay out on expiry needs unused Comp-Off to be paid out at payroll. Set
+                    &ldquo;Unused Comp-Off treatment&rdquo; to Paid out at payroll, or choose Forfeit.
+                  </p>
+                )}
 
                 {expiryEnforcementWarning && (
                   <p
@@ -379,7 +393,11 @@ export function PayrollPoliciesTab() {
                 )}
               </fieldset>
 
-              <Button type="submit" disabled={!fixedDaysValid || save.isPending} className="w-full">
+              <Button
+                type="submit"
+                disabled={!fixedDaysValid || payOutNeedsPaidUnused || save.isPending}
+                className="w-full"
+              >
                 {save.isPending ? 'Saving...' : 'Save policy'}
               </Button>
             </form>

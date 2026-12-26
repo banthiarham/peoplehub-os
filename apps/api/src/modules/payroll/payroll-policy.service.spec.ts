@@ -301,6 +301,48 @@ describe('PayrollPolicyService.resolve precedence', () => {
       ).rejects.toThrow('compOffExpiryDays must be an integer between 1 and 1095');
     });
 
+    it('refuses PAY_OUT on expiry while unused Comp-Off is unpaid', async () => {
+      // PAY_OUT pays through the unused-comp-off payout, which UNPAID switches off: saving it
+      // would promise a payout that never comes.
+      const prisma = buildPrisma({ policies: [] });
+      await expect(
+        newService(prisma).create('tenant-1', {
+          compOffEnabled: true,
+          compOffUnusedTreatment: CompOffUnusedTreatment.UNPAID,
+          compOffExpiryTreatment: CompOffExpiryTreatment.PAY_OUT,
+        }),
+      ).rejects.toThrow('compOffExpiryTreatment PAY_OUT pays expired Comp-Off through payroll');
+    });
+
+    it('accepts PAY_OUT on expiry when unused Comp-Off is paid out', async () => {
+      const prisma = buildPrisma({ policies: [] });
+      const created = await newService(prisma).create('tenant-1', {
+        compOffEnabled: true,
+        compOffUnusedTreatment: CompOffUnusedTreatment.PAY,
+        compOffExpiryTreatment: CompOffExpiryTreatment.PAY_OUT,
+      });
+
+      expect(created).toMatchObject({
+        compOffUnusedTreatment: CompOffUnusedTreatment.PAY,
+        compOffExpiryTreatment: CompOffExpiryTreatment.PAY_OUT,
+      });
+    });
+
+    it('refuses switching unused Comp-Off to unpaid under a stored PAY_OUT', async () => {
+      const stored = {
+        ...locationPolicy,
+        compOffExpiryDays: null,
+        compOffExpiryTreatment: CompOffExpiryTreatment.PAY_OUT,
+      };
+      const prisma = buildPrisma({ policies: [stored] });
+
+      await expect(
+        newService(prisma).update('tenant-1', stored.id, {
+          compOffUnusedTreatment: CompOffUnusedTreatment.UNPAID,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
     it('keeps the stored settings when an unrelated field is updated', async () => {
       const stored = {
         ...tenantDefault,

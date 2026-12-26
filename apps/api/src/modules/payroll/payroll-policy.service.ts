@@ -233,6 +233,22 @@ export class PayrollPolicyService {
       }
     }
 
+    // PAY_OUT settles an expired grant through the same unused-comp-off payout as the end of a
+    // usage period, which pays only under compOffUnusedTreatment PAY. With UNPAID it would pay
+    // nothing while promising a payout, so the combination is refused rather than silently
+    // behaving like FORFEIT. Only while comp-off is enabled: a disabled policy pays nothing
+    // either way, and its comp-off fields cannot be edited in the form to clear a conflict.
+    if (
+      settings.compOffEnabled &&
+      settings.compOffExpiryTreatment === CompOffExpiryTreatment.PAY_OUT &&
+      (settings.compOffUnusedTreatment ?? CompOffUnusedTreatment.UNPAID) !== CompOffUnusedTreatment.PAY
+    ) {
+      throw new BadRequestException(
+        'compOffExpiryTreatment PAY_OUT pays expired Comp-Off through payroll, which needs ' +
+          'compOffUnusedTreatment PAY. Set unused Comp-Off to be paid out, or choose FORFEIT.',
+      );
+    }
+
     return {
       salaryBasis,
       fixedDays: salaryBasis === SalaryBasis.FIXED_DAYS ? (fixedDays as number) : null,
