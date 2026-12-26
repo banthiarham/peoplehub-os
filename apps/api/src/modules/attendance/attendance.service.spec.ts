@@ -5188,6 +5188,28 @@ describe('listCompOffs visibility', () => {
       service.listCompOffs(viewer(['Tenant Owner'], { employeeId: null })),
     ).resolves.toEqual([]);
   });
+
+  it.each([['Tenant Owner'], ['HR Admin'], ['Manager'], ['Employee']])(
+    'shows %s only their own grants when asked for mine',
+    async (role) => {
+      const { prisma, service } = harness();
+
+      await service.listCompOffs(viewer([role]), { mine: true });
+
+      expect(prisma.compOffGrant.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { tenantId: 'tenant-1', employeeId: 'emp-self' } }),
+      );
+    },
+  );
+
+  it('returns nothing for mine when the caller has no employee profile', async () => {
+    const { prisma, service } = harness();
+
+    await expect(
+      service.listCompOffs(viewer(['Tenant Owner'], { employeeId: null }), { mine: true }),
+    ).resolves.toEqual([]);
+    expect(prisma.compOffGrant.findMany).not.toHaveBeenCalled();
+  });
 });
 
 /**

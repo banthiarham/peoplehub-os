@@ -393,8 +393,9 @@ export class AttendanceController {
 
   @Get('comp-offs')
   @Scopes('attendance:read')
-  compOffs(@CurrentUser() user: AuthUser) {
-    return this.attendance.listCompOffs(user);
+  @ApiOperation({ summary: "Comp-off ledger; mine=true limits it to the caller's own grants" })
+  compOffs(@CurrentUser() user: AuthUser, @Query('mine') mine?: string) {
+    return this.attendance.listCompOffs(user, { mine: mine === 'true' });
   }
 
   @Get('comp-offs/:id/eligible-dates')

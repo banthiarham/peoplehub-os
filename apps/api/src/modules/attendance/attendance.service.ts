@@ -3384,13 +3384,15 @@ export class AttendanceService {
    * three locations cost three lookups. Nothing is written and no stored status or date is
    * touched: this is a derived field for display, which is why it is computed on read.
    */
-  async listCompOffs(user: AuthUser) {
+  async listCompOffs(user: AuthUser, options: { mine?: boolean } = {}) {
+    // `mine` is the employee portal's own balance: just the caller's grants, whatever their
+    // roles, so a ledger role opening "My Comp-Off" never sees (or sums) the whole tenant.
+    if (options.mine && !user.employeeId) return [];
+    const ownOnly =
+      options.mine || (!user.isSuperAdmin && !user.roles.some((role) => COMP_OFF_LEDGER_ROLES.includes(role)));
     const where: Prisma.CompOffGrantWhereInput = {
       tenantId: user.tenantId,
-      ...(!user.isSuperAdmin &&
-        !user.roles.some((role) => COMP_OFF_LEDGER_ROLES.includes(role)) && {
-          employeeId: this.requireEmployee(user),
-        }),
+      ...(ownOnly && { employeeId: this.requireEmployee(user) }),
     };
     const grants = await this.prisma.compOffGrant.findMany({
       where,

@@ -158,7 +158,11 @@ export default function MyAttendancePage() {
 function MyCompOffs() {
   const { data, isLoading } = useQuery({
     queryKey: ['attendance', 'my-comp-offs'],
-    queryFn: () => api.get('/attendance/comp-offs').then((r) => r.data as MyCompOffRow[]),
+    // `mine` keeps the portal to the viewer's own grants even when they hold a ledger role.
+    queryFn: () =>
+      api
+        .get('/attendance/comp-offs', { params: { mine: true } })
+        .then((r) => r.data as MyCompOffRow[]),
   });
   if (isLoading) return <Skeleton className="h-24" />;
   if (!data?.length) return null;
